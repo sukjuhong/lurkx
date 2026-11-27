@@ -28,14 +28,18 @@ export function fitCells(width: number | undefined, height: number | undefined, 
   return { cols: Math.max(1, cols), rows: Math.max(1, rows) };
 }
 
-/** pbs.twimg.com 은 format·name 파라미터로 형식과 크기를 고를 수 있다. kitty 는 PNG 만 받는다 */
-export function imageUrl(m: Pick<Media, 'url'>, protocol: ImageProtocol): string {
+/**
+ * pbs.twimg.com 은 format·name 파라미터로 형식과 크기를 고를 수 있다. kitty 는 PNG 만 받는다.
+ * medium: 긴 변 1200px (사진 화면), 240x240: 비율 유지하며 240px 안에 맞춘 미리보기 (상세 화면, 10KB 안팎).
+ * (thumb 은 정사각형으로 잘리고, 동영상 썸네일에서는 404 라 쓰지 않는다)
+ */
+export function imageUrl(m: Pick<Media, 'url'>, protocol: ImageProtocol, size: 'medium' | '240x240' = 'medium'): string {
   const u = new URL(m.url);
   const ext = /\.(jpe?g|png|webp)$/i.exec(u.pathname)?.[1];
   if (ext) u.pathname = u.pathname.slice(0, -(ext.length + 1));
   u.search = '';
   u.searchParams.set('format', protocol === 'kitty' ? 'png' : 'jpg');
-  u.searchParams.set('name', 'medium');
+  u.searchParams.set('name', size);
   return u.toString();
 }
 
@@ -59,9 +63,26 @@ export function encodeImage(data: Buffer, protocol: ImageProtocol, cols: number,
   return '';
 }
 
-/** 화면을 떠날 때 그려 둔 이미지를 지운다 (iterm 방식은 글자를 덮어쓰면 지워진다) */
+/** kitty: 이미지를 id 로 한 번만 보내 두고(화면에는 안 그림), 이후에는 kittyPlace 로 위치만 지정해서 그린다 */
+export function kittyTransmit(data: Buffer, id: number): string {
+  const b64 = data.toString('base64');
+  let out = '';
+  for (let i = 0; i < b64.length; i += KITTY_CHUNK) {
+    const more = i + KITTY_CHUNK < b64.length ? 1 : 0;
+    const head = i === 0 ? `a=t,f=100,i=${id},q=2,m=${more}` : `m=${more}`;
+    out += `\x1b_G${head};${b64.slice(i, i + KITTY_CHUNK)}\x1b\\`;
+  }
+  return out;
+}
+
+/** 현재 커서 위치에 보내 둔 이미지를 그린다. 커서는 움직이지 않는다(C=1) */
+export function kittyPlace(id: number, cols: number, rows: number): string {
+  return `\x1b_Ga=p,i=${id},c=${cols},r=${rows},C=1,q=2\x1b\\`;
+}
+
+/** 그려 둔 이미지를 화면에서 지운다. kitty 는 보내 둔 데이터는 남기고 화면에 그린 것만 지운다. iterm 방식은 글자를 덮어쓰면 지워진다 */
 export function clearImages(protocol: ImageProtocol): string {
-  return protocol === 'kitty' ? '\x1b_Ga=d,q=2\x1b\\' : '';
+  return protocol === 'kitty' ? '\x1b_Ga=d,d=a,q=2\x1b\\' : '';
 }
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;

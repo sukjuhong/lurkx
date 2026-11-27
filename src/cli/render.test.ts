@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanText, detailLines, renderTweet } from './render.ts';
+import { cleanText, detailLines, parseThumbMark, renderTweet } from './render.ts';
 import { displayWidth, wrap } from './width.ts';
 import type { Tweet } from './tweet.ts';
 
@@ -61,4 +61,11 @@ test('상세 화면: key/value + 본문 + 첨부 + 답글', () => {
   assert.ok(out.includes('    [1] photo 800x600 https://pbs.twimg.com/media/abc.jpg'));
   assert.ok(out.at(-1)!.endsWith('답글'));
   assert.deepEqual(detailLines(tweet, 40, 'loading').slice(-2), ['replies:', '    loading…']);
+});
+
+test('상세 화면 썸네일 자리: 첨부마다 thumbRows 줄, 인용 트윗 첨부는 번호가 이어진다', () => {
+  const withQuotedMedia: Tweet = { ...tweet, quoted: { ...tweet.quoted!, media: [tweet.media[0]!] } };
+  const marks = detailLines(withQuotedMedia, 60, [], [], 2).map(parseThumbMark).filter((m) => m !== null);
+  assert.deepEqual(marks, [{ index: 0, row: 0 }, { index: 0, row: 1 }, { index: 1, row: 0 }, { index: 1, row: 1 }]);
+  assert.equal(detailLines(tweet, 60, []).some((l) => parseThumbMark(l)), false);
 });

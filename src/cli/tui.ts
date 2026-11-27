@@ -9,10 +9,10 @@ import type { CapturePayload } from '../shared/protocol.ts';
 import { fakeLogLine, randInt } from './boss.ts';
 import type { HomeTab, Watcher } from './browser.ts';
 import { dumpPayload } from './feed.ts';
-import { clearImages, detectImageProtocol, encodeImage, fetchImage, fitCells, imageUrl } from './image.ts';
+import { clearImages, detectImageProtocol, encodeImage, fetchImage, fitCells, imageUrl, kittyPlace, kittyTransmit } from './image.ts';
 import { parseKeys } from './keys.ts';
 import { parseTimeline } from './parse.ts';
-import { detailLines, formatTimestamp, tweetBlock } from './render.ts';
+import { detailLines, formatTimestamp, parseThumbMark, tweetBlock } from './render.ts';
 import { TAB_OF, Timeline } from './store.ts';
 import { tweetUrl, type Media, type Tweet } from './tweet.ts';
 import { displayWidth, padWidth, truncateWidth } from './width.ts';
@@ -26,6 +26,12 @@ const reverse = (s: string) => `${ESC}7m${s}${ESC}0m`;
 const MIN_ACTION_INTERVAL_MS = 1500;
 const HALF_PAGE_TWEETS = 5;
 const WHEEL_LINES = 3;
+// 상세 화면 썸네일: 원본 비율대로 최대 24x8 칸(칸은 세로가 가로의 2배) 안에 그린다
+const THUMB_MAX_COLS = 24;
+const THUMB_ROWS = 8;
+const THUMB_INDENT = 4;
+// 스크롤이 이만큼 멈췄을 때만 썸네일을 그린다 (스크롤하는 동안 이미지를 계속 보내지 않도록)
+const THUMB_DEBOUNCE_MS = 150;
 
 type Mode = 'feed' | 'detail' | 'photo';
 type Replies = Tweet[] | 'loading' | 'failed';
@@ -53,6 +59,12 @@ export class Tui {
   private photos: Media[] = [];
   private photoIndex = 0;
   private imageProtocol = detectImageProtocol();
+  /** 상세 화면 썸네일. 상세를 열 때마다 꺼진 상태로 시작하고, p 를 눌렀을 때만 그린다 */
+  private thumbs = false;
+  private thumbTimer: NodeJS.Timeout | undefined;
+  private paintSeq = 0;
+  private imagesOnScreen = false;
+  private kittyIds = new Map<string, number>();
   private renderQueued = false;
   private queue: Promise<void> = Promise.resolve();
   private pending = new Set<string>();
@@ -165,6 +177,7 @@ export class Tui {
   private openDetail(t: Tweet): void {
     this.mode = 'detail';
     this.detailScroll = 0;
+    this.thumbs = false;
     let d = this.details.get(t.id);
     if (!d || d.replies === 'failed') {
       d = { tweet: t, parents: [], replies: 'loading' };
@@ -189,6 +202,24 @@ export class Tui {
       });
     }
     this.detail = d;
+    this.render();
+  }
+
+  /** p: 첨부 아래에 미리보기를 펼치거나 접는다. 펼칠 때 첨부가 화면 밖이면 그 위치로 스크롤한다 */
+  private toggleThumbs(): void {
+    const d = this.detail;
+    if (!d) return;
+    if (d.tweet.media.length + (d.tweet.quoted?.media.length ?? 0) === 0) return this.system('no attachments');
+    if (this.imageProtocol === 'none') return this.system("this terminal can't draw images — o: open in browser");
+    this.thumbs = !this.thumbs;
+    if (this.thumbs) {
+      const all = detailLines(d.tweet, this.cols, d.replies, d.parents, THUMB_ROWS);
+      const first = all.findIndex((l) => parseThumbMark(l) !== null);
+      // 첨부 줄(미리보기 바로 위)부터 미리보기 끝까지 보이게
+      if (first >= 0 && (first - 1 < this.detailScroll || first + THUMB_ROWS > this.detailScroll + this.listHeight)) {
+        this.detailScroll = Math.max(0, first - 2);
+      }
+    }
     this.render();
   }
 
@@ -258,7 +289,8 @@ export class Tui {
       case 'ctrl-u': case 'pageup': this.detailScroll -= page; break;
       case 'g': case 'home': this.detailScroll = 0; break;
       case 'G': case 'end': this.detailScroll = Number.MAX_SAFE_INTEGER; break;
-      case 'p': return this.openPhotos();
+      case 'p': return this.toggleThumbs();
+      case 'P': return this.openPhotos();
       case 'o': if (this.detail) this.openInBrowser(tweetUrl(this.detail.tweet)); return;
       case 'q': case 'h': case 'left': case 'backspace': this.mode = 'feed'; break;
       default: return;
@@ -275,7 +307,7 @@ export class Tui {
         this.photoIndex = (this.photoIndex - 1 + this.photos.length) % this.photos.length;
         break;
       case 'o': { const m = this.photos[this.photoIndex]; if (m) this.openInBrowser(m.link); return; }
-      case 'q': case 'backspace': case 'p': this.mode = 'detail'; break;
+      case 'q': case 'backspace': case 'P': this.mode = 'detail'; break;
       default: return;
     }
     this.render(true);
@@ -340,6 +372,13 @@ export class Tui {
 
   /** 화면 전체를 덮어쓴다. status 가 null 이면 상태 표시줄 없이 lines 로만 채운다 */
   private paint(lines: string[], status: string | null): void {
+    this.paintSeq++;
+    clearTimeout(this.thumbTimer);
+    if (this.imagesOnScreen) {
+      // iterm 방식 이미지는 아래에서 글자를 덮어쓰면 지워지고, kitty 는 따로 지워야 한다
+      this.out.write(clearImages(this.imageProtocol));
+      this.imagesOnScreen = false;
+    }
     const height = status === null ? this.rows : this.listHeight;
     const body = Array.from({ length: height }, (_, i) => (lines[i] ?? '') + `${ESC}K`);
     if (status !== null) body.push(status + `${ESC}K`);
@@ -385,25 +424,72 @@ export class Tui {
     this.paint(lines.slice(0, height), this.statusLine(` feed-worker.log [${tab}] ${pos} — ${this.status}`, 'j/k enter f:tab r m o b q '));
   }
 
+  private get thumbsEnabled(): boolean {
+    return this.thumbs && this.imageProtocol !== 'none';
+  }
+
   private paintDetail(): void {
     const d = this.detail;
     if (!d) return;
     const width = this.cols;
-    const all = detailLines(d.tweet, width, d.replies, d.parents);
+    const all = detailLines(d.tweet, width, d.replies, d.parents, this.thumbsEnabled ? THUMB_ROWS : 0);
     const height = this.listHeight;
     this.detailScroll = Math.max(0, Math.min(this.detailScroll, all.length - height));
-    const lines = all.slice(this.detailScroll, this.detailScroll + height).map((l) => {
+    const visible = all.slice(this.detailScroll, this.detailScroll + height);
+    // 썸네일 자리: 화면 안에 통째로 들어오는 것만 그린다 (iterm 방식은 이미지를 잘라 그릴 수 없다)
+    const thumbs: { index: number; screenRow: number }[] = [];
+    const lines = visible.map((l, i) => {
+      const mark = parseThumbMark(l);
+      if (mark) {
+        const top = i - mark.row;
+        if (top >= 0 && top + THUMB_ROWS <= height) {
+          if (mark.row === 0) thumbs.push({ index: mark.index, screenRow: top });
+          return '';
+        }
+        // 걸쳐 있으면 처음 보이는 줄에만 안내
+        return i === 0 || mark.row === 0 ? dim(' '.repeat(THUMB_INDENT) + '[preview — scroll to show]') : '';
+      }
       const t = truncateWidth(l, width);
       // key/value 의 key 는 흐리게
       const kv = /^([a-z_.]+:?)( +)(.*)$/.exec(t);
       return kv && !t.startsWith(' ') ? dim(kv[1]! + kv[2]!) + kv[3]! : t;
     });
-    const media = d.tweet.media.length + (d.tweet.quoted?.media.length ?? 0);
+    const media = [...d.tweet.media, ...(d.tweet.quoted?.media ?? [])];
     const end = Math.min(all.length, this.detailScroll + height);
-    this.paint(
-      lines,
-      this.statusLine(` event ${d.tweet.id} ${end}/${all.length} — ${this.status}`, `j/k ${media ? 'p:photos ' : ''}o q:back b `),
-    );
+    const hints = media.length ? `j/k p:${this.thumbs ? 'hide' : 'show'} photos P:full o q:back b ` : 'j/k o q:back b ';
+    this.paint(lines, this.statusLine(` event ${d.tweet.id} ${end}/${all.length} — ${this.status}`, hints));
+    if (thumbs.length === 0) return;
+    const seq = this.paintSeq;
+    this.thumbTimer = setTimeout(() => this.drawThumbs(seq, thumbs.map((x) => ({ ...x, media: media[x.index]! }))), THUMB_DEBOUNCE_MS);
+  }
+
+  /** kitty 는 처음 한 번만 데이터를 보내고 이후에는 위치만 지정한다. iterm 방식은 매번 보낸다 */
+  private imageEscape(url: string, data: Buffer, cols: number, rows: number): string {
+    if (this.imageProtocol !== 'kitty') return encodeImage(data, this.imageProtocol, cols, rows);
+    let id = this.kittyIds.get(url);
+    let out = '';
+    if (id === undefined) {
+      id = this.kittyIds.size + 1;
+      this.kittyIds.set(url, id);
+      out += kittyTransmit(data, id);
+    }
+    return out + kittyPlace(id, cols, rows);
+  }
+
+  /** paint 이후 화면이 바뀌지 않았을 때만 그린다 (seq 로 확인) */
+  private drawThumbs(seq: number, thumbs: { media: Media; screenRow: number }[]): void {
+    for (const { media, screenRow } of thumbs) {
+      const url = imageUrl(media, this.imageProtocol, '240x240');
+      const { cols, rows } = fitCells(media.width, media.height, THUMB_MAX_COLS, THUMB_ROWS);
+      fetchImage(url)
+        .then((data) => {
+          if (seq !== this.paintSeq || !this.started || this.boss || this.mode !== 'detail') return;
+          const image = this.imageEscape(url, data, cols, rows);
+          this.out.write(`${ESC}s${ESC}${screenRow + 1};${THUMB_INDENT + 1}H${image}${ESC}u`);
+          this.imagesOnScreen = true;
+        })
+        .catch(() => {}); // 미리보기라 실패해도 조용히 넘어간다 (p 로 크게 볼 때 오류를 보여준다)
+    }
   }
 
   private paintPhoto(): void {
@@ -418,13 +504,16 @@ export class Tui {
       );
     }
     this.paint([dim('loading image…')], status);
+    const seq = this.paintSeq;
     const index = this.photoIndex;
     const { cols, rows } = fitCells(m.width, m.height, this.cols, this.listHeight);
-    fetchImage(imageUrl(m, this.imageProtocol))
+    const url = imageUrl(m, this.imageProtocol);
+    fetchImage(url)
       .then((data) => {
         // 받는 사이에 다른 화면으로 갔으면 그리지 않는다
-        if (!this.started || this.boss || this.mode !== 'photo' || this.photoIndex !== index) return;
-        this.out.write(`${ESC}H${ESC}2K${encodeImage(data, this.imageProtocol, cols, rows)}`);
+        if (seq !== this.paintSeq || !this.started || this.boss || this.mode !== 'photo' || this.photoIndex !== index) return;
+        this.out.write(`${ESC}H${ESC}2K${this.imageEscape(url, data, cols, rows)}`);
+        this.imagesOnScreen = true;
       })
       .catch((e: Error) => this.system(`image: ${e.message}`, 'WARN '));
   }

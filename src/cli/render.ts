@@ -97,7 +97,23 @@ const count = (n: number) => (n >= 10_000 ? `${(n / 1000).toFixed(n >= 100_000 ?
  * 상세 화면: 로그 이벤트 하나를 펼쳐 보는 것처럼 key/value 로 보여준다.
  * 줄 단위 배열을 돌려주고, 스크롤·스타일은 TUI 가 맡는다.
  */
-export function detailLines(t: Tweet, width: number, replies: Tweet[] | 'loading' | 'failed', parents: Tweet[] = []): string[] {
+/** 상세 화면에서 썸네일을 그릴 자리. `${THUMB_MARK}${첨부 번호}:${줄 번호}` 형태의 빈 줄로 넣고, TUI 가 그 자리에 이미지를 그린다 */
+export const THUMB_MARK = '\u0000thumb:';
+
+export function parseThumbMark(line: string): { index: number; row: number } | null {
+  if (!line.startsWith(THUMB_MARK)) return null;
+  const [index, row] = line.slice(THUMB_MARK.length).split(':').map(Number);
+  return { index: index!, row: row! };
+}
+
+/** thumbRows > 0 이면 첨부마다 그만큼 썸네일 자리를 비워 둔다. 첨부 번호는 [본문 첨부…, 인용 트윗 첨부…] 순서 */
+export function detailLines(
+  t: Tweet,
+  width: number,
+  replies: Tweet[] | 'loading' | 'failed',
+  parents: Tweet[] = [],
+  thumbRows = 0,
+): string[] {
   const kv = (k: string, v: string) => `${k.padEnd(12)}${v}`;
   const m = t.metrics;
   const metrics = [`replies=${count(m.replies)}`, `retweets=${count(m.retweets)}`, `quotes=${count(m.quotes)}`, `likes=${count(m.likes)}`];
@@ -114,14 +130,17 @@ export function detailLines(t: Tweet, width: number, replies: Tweet[] | 'loading
   out.push(kv('metrics', metrics.join(' ')), '', 'message:');
   const bodyWidth = Math.max(MIN_BODY_WIDTH, width - INDENT.length);
   out.push(...wrap(cleanText(t.text) || '(empty)', bodyWidth).map((l) => INDENT + l));
-  const mediaLines = (media: Tweet['media']) =>
-    media.map((x, i) => `${INDENT}[${i + 1}] ${x.type}${x.width ? ` ${x.width}x${x.height}` : ''} ${x.type === 'photo' ? x.url : x.link}`);
-  if (t.media.length > 0) out.push('', 'attachments:', ...mediaLines(t.media));
+  const mediaLines = (media: Tweet['media'], offset: number) =>
+    media.flatMap((x, i) => [
+      `${INDENT}[${offset + i + 1}] ${x.type}${x.width ? ` ${x.width}x${x.height}` : ''} ${x.type === 'photo' ? x.url : x.link}`,
+      ...Array.from({ length: thumbRows }, (_, row) => `${THUMB_MARK}${offset + i}:${row}`),
+    ]);
+  if (t.media.length > 0) out.push('', 'attachments:', ...mediaLines(t.media, 0));
   if (t.quoted) {
     const q = t.quoted;
     out.push('', `quoted:     @${q.screenName}${q.name ? ` (${cleanText(q.name)})` : ''}`);
     out.push(...wrap(cleanText(q.text) || '(empty)', bodyWidth).map((l) => INDENT + l));
-    if (q.media.length > 0) out.push(...mediaLines(q.media));
+    if (q.media.length > 0) out.push(...mediaLines(q.media, t.media.length));
   }
   if (parents.length > 0) {
     out.push('', 'thread:');

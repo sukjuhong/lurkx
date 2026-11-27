@@ -46,4 +46,6 @@ test('이미지: 비율 유지하며 칸에 맞추기, CDN 형식 파라미터',
   assert.deepEqual(fitCells(undefined, undefined, 80, 20), { cols: 80, rows: 20 });
   assert.equal(imageUrl({ url: 'https://pbs.twimg.com/media/AbC.jpg' }, 'kitty'), 'https://pbs.twimg.com/media/AbC?format=png&name=medium');
   assert.equal(imageUrl({ url: 'https://pbs.twimg.com/media/AbC.jpg' }, 'iterm'), 'https://pbs.twimg.com/media/AbC?format=jpg&name=medium');
+  assert.equal(imageUrl({ url: 'https://pbs.twimg.com/amplify_video_thumb/1/img/x.jpg' }, 'iterm', '240x240'), 'https://pbs.twimg.com/amplify_video_thumb/1/img/x?format=jpg&name=240x240');
+  assert.deepEqual(fitCells(720, 1280, 24, 8), { cols: 9, rows: 8 }); // 세로 동영상 썸네일
 });
