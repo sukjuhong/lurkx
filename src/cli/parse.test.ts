@@ -1,7 +1,7 @@
 // 합성 fixture: 실제 x.com 응답의 모양만 흉내 낸 것. 실제 응답과 다르면 --dump 로 받은 파일을 보고 맞춘다.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseTimeline } from './parse.ts';
+import { parseConversation, parseTimeline } from './parse.ts';
 import { renderTweet } from './render.ts';
 
 const user = (screen_name: string, useCore = true) => ({
@@ -103,6 +103,28 @@ test('미디어·지표·좋아요 여부, 트윗 상세(TweetDetail) 응답', (
     ['photo', 'https://pbs.twimg.com/media/p.jpg', 800],
     ['video', 'https://pbs.twimg.com/thumb.jpg', undefined],
   ]);
+});
+
+test('트윗 상세: 상위 트윗 / 이 트윗 / 답글만, 관련 트윗 추천은 제외', () => {
+  const conv = (id: string, screen: string, conversation: string) => tweet(id, screen, id, { conversation_id_str: conversation });
+  const module = (entryId: string, results: unknown[]) => ({
+    entryId,
+    content: { items: results.map((result) => ({ item: { itemContent: { tweet_results: { result } } } })) },
+  });
+  const detail = { data: { threaded_conversation_with_injections_v2: { instructions: [{ type: 'TimelineAddEntries', entries: [
+    entry('tweet-10', conv('10', 'root', '10')),
+    entry('tweet-11', conv('11', 'me', '10')),
+    module('conversationthread-12', [conv('12', 'r1', '10'), conv('13', 'me', '10')]),
+    module('tweetdetailrelatedtweets-99', [conv('98', 'other', '98')]),
+    // 엔트리 이름이 같아도 다른 대화면 제외
+    module('conversationthread-97', [conv('97', 'other', '96')]),
+    { entryId: 'cursor-bottom-1', content: { value: 'x' } },
+  ] }] } } };
+  const c = parseConversation(detail, '11');
+  assert.equal(c.focal?.id, '11');
+  assert.deepEqual(c.parents.map((t) => t.id), ['10']);
+  assert.deepEqual(c.replies.map((t) => t.id), ['12', '13']);
+  assert.deepEqual(parseConversation(detail, 'missing').focal, null);
 });
 
 test('모르는 모양은 throw 없이 빈 배열', () => {

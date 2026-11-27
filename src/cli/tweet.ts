@@ -31,6 +31,8 @@ export interface Tweet {
   retweetedBy?: string;
   /** 답글이면 답글 대상 */
   replyTo?: string;
+  /** 같은 대화(원글 + 답글들)는 같은 값. 상세 화면에서 관련 없는 트윗을 거르는 데 쓴다 */
+  conversationId?: string;
   quoted?: { id: string; screenName: string; name: string; text: string; media: Media[] };
 }
 

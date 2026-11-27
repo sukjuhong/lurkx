@@ -33,6 +33,43 @@ export function parseTimeline(body: Json): Tweet[] {
   return tweets;
 }
 
+export interface Conversation {
+  /** 상세를 연 트윗 (응답에서 못 찾으면 null) */
+  focal: Tweet | null;
+  /** 이 트윗이 답글이면, 위쪽 대화 */
+  parents: Tweet[];
+  replies: Tweet[];
+}
+
+// 상세 응답에서 쓰는 엔트리: 트윗 본문·상위 트윗(tweet-…)과 답글 묶음(conversationthread-…).
+// 관련 트윗 추천(tweetdetailrelatedtweets-…)·커서·라벨 등은 버린다.
+const CONVERSATION_ENTRY = /^(tweet|conversationthread)-/;
+
+/** 트윗 상세(TweetDetail) 응답 → 상위 트윗 / 이 트윗 / 답글. 응답 순서가 [상위…, 이 트윗, 답글…] 이다 */
+export function parseConversation(body: Json, focalId: string): Conversation {
+  const tweets: Tweet[] = [];
+  for (const ins of instructionsOf(body)) {
+    const entries: Json[] = ins?.entries ?? (ins?.entry ? [ins.entry] : []);
+    for (const entry of entries) {
+      if (!CONVERSATION_ENTRY.test(String(entry?.entryId ?? ''))) continue;
+      for (const item of itemContents(entry?.content)) {
+        if (item?.promotedMetadata) continue;
+        const tweet = toTweet(item?.tweet_results?.result);
+        if (tweet) tweets.push(tweet);
+      }
+    }
+  }
+  const index = tweets.findIndex((t) => t.id === focalId);
+  const focal = index >= 0 ? tweets[index]! : null;
+  // 엔트리 이름이 바뀌어도 관련 트윗은 다른 대화라서 대화 id 로 한 번 더 거른다
+  const sameConversation = (t: Tweet) => !focal?.conversationId || !t.conversationId || t.conversationId === focal.conversationId;
+  return {
+    focal,
+    parents: index > 0 ? tweets.slice(0, index).filter(sameConversation) : [],
+    replies: tweets.slice(index + 1).filter((t) => t.id !== focalId && sameConversation(t)),
+  };
+}
+
 /** 단일 트윗 엔트리와 대화 묶음(TimelineTimelineModule) 둘 다 처리 */
 function itemContents(content: Json): Json[] {
   if (content?.itemContent) return [content.itemContent];
@@ -89,6 +126,7 @@ export function toTweet(raw: Json): Tweet | null {
     liked: legacy.favorited === true,
     retweetedBy: undefined,
     replyTo: legacy.in_reply_to_screen_name ?? undefined,
+    conversationId: legacy.conversation_id_str ?? undefined,
     quoted,
   };
 }

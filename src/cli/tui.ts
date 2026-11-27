@@ -11,7 +11,7 @@ import type { HomeTab, Watcher } from './browser.ts';
 import { dumpPayload } from './feed.ts';
 import { clearImages, detectImageProtocol, encodeImage, fetchImage, fitCells, imageUrl, kittyPlace, kittyTransmit } from './image.ts';
 import { parseKeys } from './keys.ts';
-import { parseTimeline } from './parse.ts';
+import { parseConversation, parseTimeline } from './parse.ts';
 import { detailLines, formatTimestamp, parseThumbMark, tweetBlock } from './render.ts';
 import { TAB_OF, Timeline } from './store.ts';
 import { tweetUrl, type Media, type Tweet } from './tweet.ts';
@@ -187,12 +187,10 @@ export class Tui {
         try {
           const body = await w.detail(t);
           if (this.options.dump) dumpPayload({ capturedAt: Date.now(), operation: 'TweetDetail', body });
-          const all = parseTimeline(body);
-          const focal = all.findIndex((x) => x.id === t.id);
-          // 상세 응답은 [상위 트윗들…, 이 트윗, 답글들…] 순서다
-          if (focal >= 0) detail.tweet = { ...all[focal]!, retweetedBy: t.retweetedBy };
-          detail.parents = focal > 0 ? all.slice(0, focal) : [];
-          detail.replies = all.slice(focal + 1).filter((x) => x.id !== t.id);
+          const c = parseConversation(body, t.id);
+          if (c.focal) detail.tweet = { ...c.focal, retweetedBy: t.retweetedBy };
+          detail.parents = c.parents;
+          detail.replies = c.replies;
         } catch (e) {
           detail.replies = 'failed';
           throw e;
