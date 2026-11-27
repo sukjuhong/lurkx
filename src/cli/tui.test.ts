@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fitCells, imageUrl } from './image.ts';
 import { parseKeys } from './keys.ts';
+import { findMatch, highlight, matches, matchPosition } from './search.ts';
+import { idleSeconds } from './tui.ts';
 import { Timeline } from './store.ts';
 import type { Tweet } from './tweet.ts';
 
@@ -10,7 +12,7 @@ test('키 나누기: 방향키·Esc·마우스 휠·여러 키 한꺼번에', ()
   assert.deepEqual(parseKeys('\x1b[A\x1b[B\x1bOC'), ['up', 'down', 'right']);
   assert.deepEqual(parseKeys('\x1b'), ['esc']);
   assert.deepEqual(parseKeys('\x1b[<65;10;5M\x1b[<64;10;5M'), ['wheeldown', 'wheelup']);
-  assert.deepEqual(parseKeys('\r\x03\x04\x15 '), ['enter', 'ctrl-c', 'ctrl-d', 'ctrl-u', 'space']);
+  assert.deepEqual(parseKeys('\r\x03\x04\x15\x07 '), ['enter', 'ctrl-c', 'ctrl-d', 'ctrl-u', 'ctrl-g', 'space']);
 });
 
 const t = (id: string, minutes: number, retweetedBy?: string): Tweet => ({
@@ -48,4 +50,37 @@ test('이미지: 비율 유지하며 칸에 맞추기, CDN 형식 파라미터',
   assert.equal(imageUrl({ url: 'https://pbs.twimg.com/media/AbC.jpg' }, 'iterm'), 'https://pbs.twimg.com/media/AbC?format=jpg&name=medium');
   assert.equal(imageUrl({ url: 'https://pbs.twimg.com/amplify_video_thumb/1/img/x.jpg' }, 'iterm', '240x240'), 'https://pbs.twimg.com/amplify_video_thumb/1/img/x?format=jpg&name=240x240');
   assert.deepEqual(fitCells(720, 1280, 24, 8), { cols: 9, rows: 8 }); // 세로 동영상 썸네일
+});
+
+test('검색: 본문·작성자·인용, 대소문자·장식 유니코드 무시, 끝에서 처음으로 이어서', () => {
+  const tweets = [t('1', 3), t('2', 2), t('3', 1)];
+  tweets[0] = { ...tweets[0]!, text: 'Deploy 끝' };
+  tweets[1] = { ...tweets[1]!, author: { screenName: 'Bob', name: '밥' } };
+  tweets[2] = { ...tweets[2]!, text: '𝐃𝐄𝐏𝐋𝐎𝐘 again', quoted: { id: 'q', screenName: 'carol', name: 'C', text: '인용', media: [] } };
+  assert.ok(matches(tweets[0]!, 'deploy'));
+  assert.ok(matches(tweets[1]!, '@bob') && matches(tweets[1]!, '밥'));
+  assert.ok(matches(tweets[2]!, 'deploy') && matches(tweets[2]!, '인용') && matches(tweets[2]!, 'carol'));
+  assert.equal(matches(tweets[0]!, ''), false);
+
+  assert.deepEqual(findMatch(tweets, 'deploy', 0, 1, true), { index: 0, wrapped: false }); // 새 검색은 지금 위치부터
+  assert.deepEqual(findMatch(tweets, 'deploy', 0, 1), { index: 2, wrapped: false }); // n
+  assert.deepEqual(findMatch(tweets, 'deploy', 2, 1), { index: 0, wrapped: true }); // 끝 → 처음
+  assert.deepEqual(findMatch(tweets, 'deploy', 0, -1), { index: 2, wrapped: true }); // N: 처음 → 끝
+  assert.equal(findMatch(tweets, 'nothing', 0, 1), null);
+  assert.deepEqual(matchPosition(tweets, 'deploy', 2), { nth: 2, total: 2 });
+});
+
+test('검색 일치 표시: 대소문자 무시, 여러 번', () => {
+  const mark = (s: string) => `[${s}]`;
+  assert.equal(highlight('Deploy and deploy', 'deploy', mark), '[Deploy] and [deploy]');
+  assert.equal(highlight('없음', 'x', mark), '없음');
+  assert.equal(highlight('abc', '', mark), 'abc');
+});
+
+test('자리 비움 시간 설정: 기본 60초, 0 이면 끔, 잘못된 값은 기본', () => {
+  assert.equal(idleSeconds({}), 60);
+  assert.equal(idleSeconds({ TL_IDLE_SECONDS: '0' }), 0);
+  assert.equal(idleSeconds({ TL_IDLE_SECONDS: '30' }), 30);
+  assert.equal(idleSeconds({ TL_IDLE_SECONDS: 'abc' }), 60);
+  assert.equal(idleSeconds({ TL_IDLE_SECONDS: '-5' }), 60);
 });

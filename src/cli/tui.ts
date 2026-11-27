@@ -11,8 +11,9 @@ import type { HomeTab, Watcher } from './browser.ts';
 import { dumpPayload } from './feed.ts';
 import { clearImages, detectImageProtocol, encodeImage, fetchImage, fitCells, imageUrl, kittyPlace, kittyTransmit } from './image.ts';
 import { parseKeys } from './keys.ts';
+import { findMatch, highlight, matchPosition } from './search.ts';
 import { parseConversation, parseTimeline } from './parse.ts';
-import { detailLines, formatTimestamp, parseThumbMark, tweetBlock } from './render.ts';
+import { cleanText, detailLines, formatTimestamp, parseThumbMark, tweetBlock } from './render.ts';
 import { TAB_OF, Timeline } from './store.ts';
 import { tweetUrl, type Media, type Tweet } from './tweet.ts';
 import { displayWidth, padWidth, truncateWidth } from './width.ts';
@@ -21,6 +22,8 @@ const ESC = '\x1b[';
 const dim = (s: string) => `${ESC}2m${s}${ESC}0m`;
 const bold = (s: string) => `${ESC}1m${s}${ESC}0m`;
 const reverse = (s: string) => `${ESC}7m${s}${ESC}0m`;
+// 검색 일치 표시: 밑줄만 켜고 끈다 (흐리게·반전 같은 바깥 스타일은 유지)
+const underline = (s: string) => `${ESC}4m${s}${ESC}24m`;
 
 // 키를 연타해도 사람 속도 이상으로 x.com 에 요청이 나가지 않게
 const MIN_ACTION_INTERVAL_MS = 1500;
@@ -32,6 +35,15 @@ const THUMB_ROWS = 8;
 const THUMB_INDENT = 4;
 // 스크롤이 이만큼 멈췄을 때만 썸네일을 그린다 (스크롤하는 동안 이미지를 계속 보내지 않도록)
 const THUMB_DEBOUNCE_MS = 150;
+// 이 시간 동안 입력이 없으면 보스 화면으로 (TL_IDLE_SECONDS, 0 이면 끔)
+const DEFAULT_IDLE_SECONDS = 60;
+
+export function idleSeconds(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.TL_IDLE_SECONDS;
+  if (raw === undefined || raw.trim() === '') return DEFAULT_IDLE_SECONDS;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : DEFAULT_IDLE_SECONDS;
+}
 
 type Mode = 'feed' | 'detail' | 'photo';
 type Replies = Tweet[] | 'loading' | 'failed';
@@ -70,6 +82,12 @@ export class Tui {
   private pending = new Set<string>();
   private lastAction = 0;
   private started = false;
+  /** / 입력 중인 검색어 (null 이면 입력 중 아님) */
+  private searchInput: string | null = null;
+  /** 마지막으로 실행한 검색어. 목록에서 일치 부분을 밑줄로 표시하고 n/N 에 쓴다 */
+  private query = '';
+  private idleMs = idleSeconds() * 1000;
+  private idleTimer: NodeJS.Timeout | undefined;
 
   private options: { dump: boolean; onQuit: () => void };
 
@@ -105,13 +123,25 @@ export class Tui {
       for (const key of parseKeys(buf.toString('utf8'))) this.onKey(key);
     });
     this.out.on('resize', () => this.render(true));
+    this.resetIdle();
     this.render();
+  }
+
+  /** 입력이 없으면 자동으로 보스 화면으로 바꾸는 타이머를 다시 맞춘다 */
+  private resetIdle(): void {
+    clearTimeout(this.idleTimer);
+    if (this.idleMs <= 0) return;
+    this.idleTimer = setTimeout(() => {
+      if (this.started && !this.boss) this.toggleBoss();
+    }, this.idleMs);
+    this.idleTimer.unref();
   }
 
   stop(): void {
     if (!this.started) return;
     this.started = false;
     clearTimeout(this.bossTimer);
+    clearTimeout(this.idleTimer);
     this.out.write(`${clearImages(this.imageProtocol)}${ESC}?1000l${ESC}?1006l${ESC}?25h${ESC}?1049l`);
     if (process.stdin.isTTY) process.stdin.setRawMode(false);
   }
@@ -240,11 +270,14 @@ export class Tui {
   // ── 키 ───────────────────────────────────────────────────────────
 
   private onKey(key: string): void {
+    // 키·마우스 입력은 모두 활동으로 본다
+    this.resetIdle();
     if (key === 'ctrl-c') return this.options.onQuit();
     // 보스 키는 어느 화면에서든 같은 키로 동작해야 한다
     if (key === 'b' || key === 'esc') return this.toggleBoss();
     // 가짜 화면에서는 다른 키를 모두 무시한다 (옆에서 보는 사람 앞에서 실수로 트윗이 나오지 않게)
     if (this.boss) return;
+    if (this.searchInput !== null) return this.onSearchInputKey(key);
     if (this.mode === 'feed') this.onFeedKey(key);
     else if (this.mode === 'detail') this.onDetailKey(key);
     else this.onPhotoKey(key);
@@ -270,10 +303,53 @@ export class Tui {
       case 'm': this.loadMore(); return;
       case 'r': this.refresh(); return;
       case 'f': this.switchTab(); return;
+      case '/': this.searchInput = ''; break;
+      case 'n': return this.searchNext(1);
+      case 'N': return this.searchNext(-1);
       case 'q': return this.options.onQuit();
       default: return;
     }
     this.render();
+  }
+
+  // ── 검색 (#3) ────────────────────────────────────────────────────
+
+  private onSearchInputKey(key: string): void {
+    const input = this.searchInput ?? '';
+    switch (key) {
+      case 'enter':
+        this.searchInput = null;
+        this.query = cleanText(input);
+        if (!this.query) this.system('search cleared');
+        else this.searchNext(1, true);
+        break;
+      case 'backspace':
+        // 빈 상태에서 지우면 취소
+        if (input === '') this.searchInput = null;
+        else this.searchInput = Array.from(input).slice(0, -1).join('');
+        break;
+      case 'ctrl-g': case 'ctrl-u':
+        this.searchInput = null;
+        break;
+      case 'space': this.searchInput = input + ' '; break;
+      default:
+        // 글자 하나(한글 등 조합이 끝난 글자 포함)만 받는다. 방향키 등 이름 있는 키는 무시
+        if (Array.from(key).length === 1 && key >= ' ') this.searchInput = input + key;
+        else return;
+    }
+    this.render();
+  }
+
+  /** dir 방향으로 다음 일치로 이동. first: 새 검색이라 지금 트윗부터 본다 */
+  private searchNext(dir: 1 | -1, first = false): void {
+    if (!this.query) return this.system('no previous search (/ to search)');
+    const tl = this.timeline;
+    const hit = findMatch(tl.tweets, this.query, tl.selected, dir, first);
+    if (!hit) return this.system(`pattern not found: ${this.query}`);
+    tl.selected = hit.index;
+    const { nth, total } = matchPosition(tl.tweets, this.query, hit.index);
+    const wrapped = hit.wrapped ? (dir === 1 ? ' (wrapped to top)' : ' (wrapped to bottom)') : '';
+    this.system(`/${this.query} ${nth}/${total}${wrapped}`);
   }
 
   private onDetailKey(key: string): void {
@@ -316,12 +392,12 @@ export class Tui {
     clearTimeout(this.bossTimer);
     if (this.boss) {
       // 화면이 비어 보이지 않게 바로 채운다. 시각은 지난 몇십 초에 흩어 놓아 계속 돌던 로그처럼 보이게
-      const n = this.rows;
-      let at = Date.now() - n * 500;
+      // 지금 시각에서 거슬러 올라가며 찍고 뒤집는다 (시각이 겹치지 않게)
+      let at = Date.now();
       this.bossLines = [];
-      for (let i = 0; i < n; i++) {
-        at += randInt(50, 900, Math.random);
-        this.bossLines.push(fakeLogLine(Math.random, new Date(Math.min(at, Date.now()))));
+      for (let i = 0; i < this.rows; i++) {
+        this.bossLines.unshift(fakeLogLine(Math.random, new Date(at)));
+        at -= randInt(50, 900, Math.random);
       }
       this.bossTick();
     }
@@ -398,7 +474,12 @@ export class Tui {
     if (selected) header = reverse(padWidth(plain, width));
     else if (displayWidth(plain) > width) header = dim(truncateWidth(plain, width));
     else header = `${dim(b.prefix)} ${bold(b.who)}${b.meta ? ' ' + dim(b.meta) : ''}`;
-    return [header, ...b.body.map((l) => truncateWidth(l, width)), ...b.quote.map((l) => dim(truncateWidth(l, width)))];
+    const mark = (l: string) => (this.query ? highlight(l, this.query, underline) : l);
+    return [
+      header,
+      ...b.body.map((l) => mark(truncateWidth(l, width))),
+      ...b.quote.map((l) => dim(mark(truncateWidth(l, width)))),
+    ];
   }
 
   private paintFeed(): void {
@@ -419,7 +500,12 @@ export class Tui {
 
     const tab = this.tab ? TAB_LABEL[this.tab] : '…';
     const pos = tl.tweets.length ? `${tl.selected + 1}/${tl.tweets.length}` : '0/0';
-    this.paint(lines.slice(0, height), this.statusLine(` feed-worker.log [${tab}] ${pos} — ${this.status}`, 'j/k enter f:tab r m o b q '));
+    // 검색어 입력 중에는 상태 표시줄이 입력줄이 된다 (less 처럼)
+    const status =
+      this.searchInput !== null
+        ? `/${this.searchInput}${reverse(' ')}` + dim('  enter: search  backspace on empty: cancel')
+        : this.statusLine(` feed-worker.log [${tab}] ${pos} — ${this.status}`, 'j/k enter / n f r m o b q ');
+    this.paint(lines.slice(0, height), status);
   }
 
   private get thumbsEnabled(): boolean {

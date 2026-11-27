@@ -6,7 +6,7 @@ const CSI_NAMES: Record<string, string> = {
 };
 const CONTROL_NAMES: Record<string, string> = {
   '\r': 'enter', '\n': 'enter', '\x7f': 'backspace', '\b': 'backspace',
-  '\x03': 'ctrl-c', '\x04': 'ctrl-d', '\x15': 'ctrl-u', ' ': 'space',
+  '\x03': 'ctrl-c', '\x04': 'ctrl-d', '\x15': 'ctrl-u', '\x07': 'ctrl-g', ' ': 'space',
 };
 
 export function parseKeys(s: string): string[] {
