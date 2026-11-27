@@ -1,0 +1,101 @@
+// x.com GraphQL 타임라인 응답 → Tweet[]
+// 응답 구조는 공개 스펙이 아니라 언제든 바뀔 수 있으므로, 모르는 모양은 버리고 넘어간다(throw 하지 않는다).
+import type { Tweet } from './tweet.ts';
+
+type Json = any; // 비공식 응답이라 타입을 강제하지 않는다
+
+const TWITTER_EPOCH_MS = 1288834974657n;
+
+export function parseTimeline(body: Json): Tweet[] {
+  const instructions: Json[] = body?.data?.home?.home_timeline_urt?.instructions ?? [];
+  const tweets: Tweet[] = [];
+
+  for (const ins of instructions) {
+    const entries: Json[] = ins?.entries ?? (ins?.entry ? [ins.entry] : []);
+    for (const entry of entries) {
+      if (String(entry?.entryId ?? '').startsWith('promoted-')) continue; // 광고 제외
+      for (const item of itemContents(entry?.content)) {
+        if (item?.promotedMetadata) continue;
+        const tweet = toTweet(item?.tweet_results?.result);
+        if (tweet) tweets.push(tweet);
+      }
+    }
+  }
+  return tweets;
+}
+
+/** 단일 트윗 엔트리와 대화 묶음(TimelineTimelineModule) 둘 다 처리 */
+function itemContents(content: Json): Json[] {
+  if (content?.itemContent) return [content.itemContent];
+  if (Array.isArray(content?.items)) return content.items.map((i: Json) => i?.item?.itemContent).filter(Boolean);
+  return [];
+}
+
+function unwrap(result: Json): Json {
+  if (result?.__typename === 'TweetWithVisibilityResults') return result.tweet;
+  return result;
+}
+
+function userOf(result: Json): { screenName: string; name: string } {
+  const u = result?.core?.user_results?.result;
+  return {
+    // 최근 응답은 core.*, 예전 응답은 legacy.* 에 있다
+    screenName: u?.core?.screen_name ?? u?.legacy?.screen_name ?? 'unknown',
+    name: u?.core?.name ?? u?.legacy?.name ?? '',
+  };
+}
+
+export function toTweet(raw: Json): Tweet | null {
+  const r = unwrap(raw);
+  const legacy = r?.legacy;
+  if (!legacy) return null;
+  const author = userOf(r);
+
+  const retweeted = legacy.retweeted_status_result?.result;
+  if (retweeted) {
+    const inner = toTweet(retweeted);
+    if (inner) return { ...inner, retweetedBy: author.screenName };
+  }
+
+  const id: string = r.rest_id ?? legacy.id_str ?? '';
+  const quotedRaw = unwrap(r.quoted_status_result?.result);
+  const quoted = quotedRaw?.legacy
+    ? { screenName: userOf(quotedRaw).screenName, text: textOf(quotedRaw) }
+    : undefined;
+
+  return {
+    id,
+    author,
+    text: textOf(r),
+    createdAt: timeOf(id, legacy.created_at),
+    mediaCount: legacy.extended_entities?.media?.length ?? legacy.entities?.media?.length ?? 0,
+    retweetedBy: undefined,
+    quoted,
+  };
+}
+
+function textOf(r: Json): string {
+  const legacy = r.legacy;
+  const note = r.note_tweet?.note_tweet_results?.result; // 긴 트윗
+  let text: string = note?.text ?? legacy.full_text ?? '';
+  const entities = note?.entity_set ?? legacy.entities ?? {};
+
+  for (const u of entities.urls ?? []) {
+    if (u?.url) text = text.split(u.url).join(u.expanded_url ?? u.display_url ?? u.url);
+  }
+  // 이미지 링크(t.co)는 본문에서 지우고 media=N 으로 따로 표시한다
+  for (const m of legacy.entities?.media ?? []) {
+    if (m?.url) text = text.split(m.url).join('');
+  }
+  return decodeEntities(text).trim();
+}
+
+function decodeEntities(s: string): string {
+  return s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+}
+
+/** snowflake id 에 ms 단위 시각이 들어 있다. 실패하면 created_at 사용 */
+function timeOf(id: string, createdAt: string | undefined): Date {
+  if (/^\d+$/.test(id)) return new Date(Number((BigInt(id) >> 22n) + TWITTER_EPOCH_MS));
+  return new Date(createdAt ? Date.parse(createdAt) : Date.now());
+}
