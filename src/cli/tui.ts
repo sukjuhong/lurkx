@@ -17,7 +17,7 @@ import { parseConversation, parseTimeline } from './parse.ts';
 import { cleanText, detailLines, detailView, formatTimestamp, parseThumbMark, tweetBlock } from './render.ts';
 import { TAB_OF, Timeline } from './store.ts';
 import { tweetUrl, type Media, type Tweet } from './tweet.ts';
-import { displayWidth, padWidth, truncateWidth } from './width.ts';
+import { displayWidth, padWidth, truncateWidth, wrap } from './width.ts';
 
 const ESC = '\x1b[';
 const dim = (s: string) => `${ESC}2m${s}${ESC}0m`;
@@ -25,6 +25,12 @@ const bold = (s: string) => `${ESC}1m${s}${ESC}0m`;
 const reverse = (s: string) => `${ESC}7m${s}${ESC}0m`;
 // 검색 일치 표시: 밑줄만 켜고 끈다 (흐리게·반전 같은 바깥 스타일은 유지)
 const underline = (s: string) => `${ESC}4m${s}${ESC}24m`;
+
+/** 긴 로그 줄은 폭에 맞춰 접고, 이어지는 줄은 들여 쓴다 */
+function wrapLog(line: string, width: number): string[] {
+  const [first = '', ...rest] = wrap(line, width);
+  return [first, ...rest.flatMap((l) => wrap(l, width - 4).map((x) => '    ' + x))];
+}
 
 // 키를 연타해도 사람 속도 이상으로 x.com 에 요청이 나가지 않게
 const MIN_ACTION_INTERVAL_MS = 1500;
@@ -102,6 +108,9 @@ export class Tui {
   private pending = new Set<string>();
   private lastAction = 0;
   private spinnerFrame = 0;
+  /** 목록이 비어 있을 때 대신 보여줄 안내 (로그인 대기 등). 줄마다 로그 줄 모양으로 그린다 */
+  private noticeLines: string[] | null = null;
+  private noticeSince = new Date();
   /** 빈 목록의 'loading …' 줄에 찍을 시각 (다시 그릴 때마다 바뀌지 않게) */
   private loadingSince = new Date();
   private spinnerTimer: NodeJS.Timeout | undefined;
@@ -137,6 +146,13 @@ export class Tui {
     const added = this.timelines[tab].add(parseTimeline(payload.body));
     if (added > 0) this.render();
     return added;
+  }
+
+  /** 목록이 비어 있을 때 보여줄 안내를 바꾼다 (null 이면 지움) */
+  notice(lines: string[] | null): void {
+    this.noticeLines = lines;
+    this.noticeSince = new Date();
+    this.render(true);
   }
 
   /** 프로필 글 목록 응답 (watch() 가 부른다) */
@@ -763,7 +779,9 @@ export class Tui {
     }
     const lines: string[] = [];
     for (let i = tl.top; i < tl.tweets.length && lines.length < height; i++) lines.push(...this.tweetLines(tl.tweets[i]!, i === tl.selected));
-    if (tl.tweets.length === 0) {
+    if (tl.tweets.length === 0 && this.noticeLines) {
+      for (const l of this.noticeLines) lines.push(...wrapLog(`${formatTimestamp(this.noticeSince)} INFO  [bootstrap] ${l}`, this.cols));
+    } else if (tl.tweets.length === 0) {
       const what = this.viewProfile
         ? `loading @${this.viewProfile}…`
         : this.tab ? `loading ${TAB_LABEL[this.tab]}…` : 'waiting for timeline…';

@@ -55,12 +55,20 @@ const isLoginUrl = (url: string) => /\/(login|i\/flow\/login)\b/.test(url) || ur
 
 const CHROME_PATH = process.env.TL_CHROME_PATH ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 
+/** 전용 프로필에 x.com 로그인 세션이 없을 때. 호출하는 쪽이 login() 을 띄우고 다시 시도한다 */
+export class NotLoggedInError extends Error {
+  constructor() {
+    super('not logged in');
+    this.name = 'NotLoggedInError';
+  }
+}
+
 /**
  * 로그인은 Playwright 없이 일반 Chrome 을 같은 전용 프로필로 띄워서 사람이 직접 한다.
  * Google 계정 로그인은 자동화된 브라우저(navigator.webdriver)를 거부하기 때문.
  * 사용자가 그 Chrome 을 종료(Cmd+Q)하면 세션이 프로필에 남고, 이후 watch() 가 이어서 쓴다.
  */
-export async function login(feed: Feed): Promise<void> {
+export async function login(feed: Pick<Feed, 'system'>, options: { signal?: AbortSignal } = {}): Promise<void> {
   feed.system('log in on the opened Chrome window, then quit it with Cmd+Q');
   await new Promise<void>((resolve, reject) => {
     const chrome = spawn(
@@ -68,8 +76,14 @@ export async function login(feed: Feed): Promise<void> {
       [`--user-data-dir=${PROFILE_DIR}`, '--no-first-run', '--no-default-browser-check', 'https://x.com/login'],
       { stdio: 'ignore' },
     );
+    // 기다리다 취소(Ctrl+C)하면 로그인 창도 닫는다
+    const abort = () => chrome.kill();
+    options.signal?.addEventListener('abort', abort, { once: true });
     chrome.on('error', reject);
-    chrome.on('exit', () => resolve());
+    chrome.on('exit', () => {
+      options.signal?.removeEventListener('abort', abort);
+      resolve();
+    });
   });
   feed.system(`session saved to ${PROFILE_DIR}`);
 }
@@ -154,7 +168,7 @@ export async function watch(feed: Sink, options: { show: boolean }): Promise<Wat
   await page.waitForTimeout(4000); // 로그인 안 된 경우 클라이언트에서 리다이렉트되는 시간
   if (isLoginUrl(page.url())) {
     await context.close();
-    throw new Error('not logged in — run `npm run tl -- login` first');
+    throw new NotLoggedInError();
   }
   const center = () => page.mouse.move(VIEWPORT.width / 2, VIEWPORT.height / 2);
   await center();

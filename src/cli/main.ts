@@ -1,13 +1,13 @@
 // tl — x.com 홈 타임라인을 로그처럼 보여준다.
 //   npm run tl                  최소화된 Chrome 으로 타임라인 보기 (기본, 터미널 화면)
-//   npm run tl -- login         처음 한 번: 창을 띄워 로그인
+//   npm run tl -- login         로그인 창 띄우기 (계정을 바꿀 때. 처음 실행하면 로그인이 안 되어 있을 때 자동으로 뜬다)
 //   npm run tl -- --show        브라우저 창을 최소화하지 않고 보기 (디버깅)
 //   npm run tl -- --bridge      확장 모드: 평소 쓰는 Chrome 의 x.com 탭에서 받기 (스트림 출력)
 //   --oneline                   스트림 출력에서 트윗 하나를 한 줄로 (원문 줄바꿈은 ⏎)
 //   --dump                      받은 원본 응답을 .dump/ 에 저장 (파서 디버깅용, 커밋 금지)
 // 출력이 터미널이면 화면을 직접 그리고(tui.ts, 키는 README 참고), 파이프로 보내면 로그 줄로 흘려 쓴다(feed.ts).
 import { startBridge } from './bridge.ts';
-import { login, watch, type Watcher } from './browser.ts';
+import { login, NotLoggedInError, watch, type Sink, type Watcher } from './browser.ts';
 import { createFeed } from './feed.ts';
 import { Tui } from './tui.ts';
 
@@ -18,8 +18,11 @@ const feed = createFeed({ dump, oneline: args.includes('--oneline') });
 
 let watcher: Watcher | undefined;
 let tui: Tui | undefined;
+/** 로그인 창을 기다리는 중에 종료하면 그 창도 닫는다 */
+const loginAbort = new AbortController();
 
 async function shutdown(code = 0): Promise<void> {
+  loginAbort.abort();
   tui?.stop();
   await watcher?.close().catch(() => {});
   process.exit(code);
@@ -30,20 +33,45 @@ process.on('exit', () => tui?.stop());
 process.on('SIGINT', () => void shutdown());
 process.on('SIGTERM', () => void shutdown());
 
+// 로그인 창을 기다리는 동안 보여줄 안내 (로그 줄 모양)
+const loginNotice = (retry: boolean) => [
+  retry ? 'still not logged in — opening the login window again' : 'no x.com session found — opening the login window',
+  '1. log in to x.com in the Chrome window',
+  '2. when the home timeline shows, quit that Chrome with Cmd+Q (closing the window is not enough)',
+  'feed-worker continues automatically · Ctrl+C to cancel',
+];
+
+/** 숨은 Chrome 으로 연결한다. 로그인이 안 되어 있으면 로그인 창을 띄우고, 닫히면 다시 시도한다 */
+async function connect(sink: Sink): Promise<Watcher> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await watch(sink, { show });
+    } catch (e) {
+      if (!(e instanceof NotLoggedInError) || loginAbort.signal.aborted) throw e;
+      const notice = loginNotice(attempt > 0);
+      if (tui) tui.notice(notice);
+      else for (const line of notice) feed.system(line);
+      await login(sink, { signal: loginAbort.signal });
+      tui?.notice(null);
+      sink.system('starting feed worker');
+    }
+  }
+}
+
 async function main(): Promise<void> {
   if (args[0] === 'login') return login(feed);
   if (args.includes('--bridge')) return startBridge(feed);
 
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     feed.system('starting feed worker');
-    watcher = await watch(feed, { show });
+    watcher = await connect(feed);
     feed.system('connected');
     return;
   }
 
   tui = new Tui({ dump, onQuit: () => void shutdown() });
   tui.start();
-  watcher = await watch(tui, { show });
+  watcher = await connect(tui);
   await tui.attach(watcher);
 }
 
