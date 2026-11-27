@@ -22,9 +22,12 @@ export interface CapturePayload {
 // inject(MAIN world) → content(ISOLATED world) 로 넘길 때 쓰는 window.postMessage 표식
 export const PAGE_MESSAGE_SOURCE = 'tl-inject';
 
+/** x.com GraphQL 요청 URL 의 오퍼레이션 이름 (HomeTimeline, TweetDetail 등) */
+export function operationName(url: string): string | null {
+  return /\/i\/api\/graphql\/[^/]+\/([A-Za-z]+)/.exec(url)?.[1] ?? null;
+}
+
 export function matchOperation(url: string): CapturedOperation | null {
-  const m = /\/i\/api\/graphql\/[^/]+\/([A-Za-z]+)/.exec(url);
-  if (!m) return null;
-  const op = m[1] as CapturedOperation;
-  return CAPTURED_OPERATIONS.includes(op) ? op : null;
+  const op = operationName(url) as CapturedOperation | null;
+  return op && CAPTURED_OPERATIONS.includes(op) ? op : null;
 }

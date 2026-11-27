@@ -74,12 +74,35 @@ test('링크 펼치기, 이미지 링크 제거, HTML 엔티티, 긴 트윗, 인
   const [t] = parseTimeline(body([entry('tweet-1', r)]));
   assert.equal(t.text, 'a & b https://example.com');
   assert.equal(t.mediaCount, 2);
-  assert.deepEqual(t.quoted, { screenName: 'q', text: 'quoted text' });
+  assert.deepEqual(t.quoted, { id: '0', screenName: 'q', name: 'Q', text: 'quoted text', media: [] });
 
   const note = { ...tweet('2', 'a', 'short…'), note_tweet: { note_tweet_results: { result: { text: 'long\nlong', entity_set: {} } } } };
   const [n] = parseTimeline(body([entry('tweet-2', note)]));
   assert.equal(n.text, 'long\nlong');
   assert.match(renderTweet(n, { style: false, width: 80, oneline: true }), /INFO {2}\[feed-worker\] @a: long ⏎ long$/);
+});
+
+test('미디어·지표·좋아요 여부, 트윗 상세(TweetDetail) 응답', () => {
+  const r = {
+    ...tweet('5', 'a', 'pic', {
+      favorite_count: 12, retweet_count: 3, reply_count: 2, quote_count: 1, bookmark_count: 0, favorited: true,
+      in_reply_to_screen_name: 'b',
+      extended_entities: { media: [
+        { type: 'photo', media_url_https: 'https://pbs.twimg.com/media/p.jpg', expanded_url: 'https://x.com/a/status/5/photo/1', original_info: { width: 800, height: 600 } },
+        { type: 'video', media_url_https: 'https://pbs.twimg.com/thumb.jpg', expanded_url: 'https://x.com/a/status/5/video/1' },
+      ] },
+    }),
+    views: { count: '555' },
+  };
+  const detail = { data: { threaded_conversation_with_injections_v2: { instructions: [{ entries: [entry('tweet-5', r)] }] } } };
+  const [t] = parseTimeline(detail);
+  assert.deepEqual(t.metrics, { replies: 2, retweets: 3, quotes: 1, likes: 12, bookmarks: 0, views: 555 });
+  assert.equal(t.liked, true);
+  assert.equal(t.replyTo, 'b');
+  assert.deepEqual(t.media.map((m) => [m.type, m.url, m.width]), [
+    ['photo', 'https://pbs.twimg.com/media/p.jpg', 800],
+    ['video', 'https://pbs.twimg.com/thumb.jpg', undefined],
+  ]);
 });
 
 test('모르는 모양은 throw 없이 빈 배열', () => {

@@ -55,3 +55,23 @@ export function wrap(text: string, width: number): string[] {
   }
   return lines;
 }
+
+/** 표시 폭 기준으로 자른다 (넘치면 마지막에 …) */
+export function truncateWidth(s: string, width: number): string {
+  if (displayWidth(s) <= width) return s;
+  let out = '';
+  let w = 0;
+  for (const g of graphemes(s)) {
+    const cw = charWidth(g);
+    if (w + cw > width - 1) break;
+    out += g;
+    w += cw;
+  }
+  return out + '…';
+}
+
+/** 표시 폭이 width 가 되도록 오른쪽을 공백으로 채운다 (넘치면 자른다) */
+export function padWidth(s: string, width: number): string {
+  const t = truncateWidth(s, width);
+  return t + ' '.repeat(Math.max(0, width - displayWidth(t)));
+}

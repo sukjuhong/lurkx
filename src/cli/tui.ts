@@ -1,0 +1,431 @@
+// 터미널 화면: less·tig 처럼 대체 화면(alternate screen)을 통째로 그린다.
+//   feed   — 트윗 목록. j/k 로 고르고 Enter 로 상세
+//   detail — 트윗 하나를 로그 이벤트처럼 펼쳐 보기 + 답글
+//   photo  — 첨부 사진을 터미널에 그리기 (지원하는 터미널만)
+//   boss   — 어느 화면에서든 b/Esc: 가짜 서버 로그. 다시 누르면 하던 화면으로
+// 색은 쓰지 않고 흐리게/굵게/반전만 쓴다.
+import { spawn } from 'node:child_process';
+import type { CapturePayload } from '../shared/protocol.ts';
+import { fakeLogLine, randInt } from './boss.ts';
+import type { HomeTab, Watcher } from './browser.ts';
+import { dumpPayload } from './feed.ts';
+import { clearImages, detectImageProtocol, encodeImage, fetchImage, fitCells, imageUrl } from './image.ts';
+import { parseKeys } from './keys.ts';
+import { parseTimeline } from './parse.ts';
+import { detailLines, formatTimestamp, tweetBlock } from './render.ts';
+import { TAB_OF, Timeline } from './store.ts';
+import { tweetUrl, type Media, type Tweet } from './tweet.ts';
+import { displayWidth, padWidth, truncateWidth } from './width.ts';
+
+const ESC = '\x1b[';
+const dim = (s: string) => `${ESC}2m${s}${ESC}0m`;
+const bold = (s: string) => `${ESC}1m${s}${ESC}0m`;
+const reverse = (s: string) => `${ESC}7m${s}${ESC}0m`;
+
+// 키를 연타해도 사람 속도 이상으로 x.com 에 요청이 나가지 않게
+const MIN_ACTION_INTERVAL_MS = 1500;
+const HALF_PAGE_TWEETS = 5;
+const WHEEL_LINES = 3;
+
+type Mode = 'feed' | 'detail' | 'photo';
+type Replies = Tweet[] | 'loading' | 'failed';
+interface Detail {
+  tweet: Tweet;
+  parents: Tweet[];
+  replies: Replies;
+}
+
+const TAB_LABEL: Record<HomeTab, string> = { 'for-you': 'for-you', following: 'following' };
+
+export class Tui {
+  private out = process.stdout;
+  private timelines: Record<HomeTab, Timeline> = { 'for-you': new Timeline(), following: new Timeline() };
+  private tab: HomeTab | null = null;
+  private mode: Mode = 'feed';
+  private boss = false;
+  private bossLines: string[] = [];
+  private bossTimer: NodeJS.Timeout | undefined;
+  private watcher: Watcher | undefined;
+  private status = 'starting feed worker';
+  private details = new Map<string, Detail>();
+  private detail: Detail | undefined;
+  private detailScroll = 0;
+  private photos: Media[] = [];
+  private photoIndex = 0;
+  private imageProtocol = detectImageProtocol();
+  private renderQueued = false;
+  private queue: Promise<void> = Promise.resolve();
+  private pending = new Set<string>();
+  private lastAction = 0;
+  private started = false;
+
+  private options: { dump: boolean; onQuit: () => void };
+
+  constructor(options: { dump: boolean; onQuit: () => void }) {
+    this.options = options;
+  }
+
+  // ── 데이터 받기 (watch() 가 부른다) ──────────────────────────────
+
+  ingest(payload: CapturePayload): number {
+    if (this.options.dump) dumpPayload(payload);
+    const tab = TAB_OF[payload.operation];
+    this.tab ??= tab; // X 는 마지막에 고른 탭을 기억하므로, 처음 받은 응답의 탭이 지금 탭이다
+    const added = this.timelines[tab].add(parseTimeline(payload.body));
+    if (added > 0) this.render();
+    return added;
+  }
+
+  system(message: string, level: string = 'INFO '): void {
+    this.status = level.trim() === 'INFO' ? message : `${level.trim()}: ${message}`;
+    this.render();
+  }
+
+  // ── 시작 / 종료 ──────────────────────────────────────────────────
+
+  start(): void {
+    this.started = true;
+    // 대체 화면, 커서 숨김, 마우스 휠(SGR) 받기
+    this.out.write(`${ESC}?1049h${ESC}?25l${ESC}?1000h${ESC}?1006h${ESC}2J`);
+    process.stdin.setRawMode(true);
+    process.stdin.resume();
+    process.stdin.on('data', (buf: Buffer) => {
+      for (const key of parseKeys(buf.toString('utf8'))) this.onKey(key);
+    });
+    this.out.on('resize', () => this.render(true));
+    this.render();
+  }
+
+  stop(): void {
+    if (!this.started) return;
+    this.started = false;
+    clearTimeout(this.bossTimer);
+    this.out.write(`${clearImages(this.imageProtocol)}${ESC}?1000l${ESC}?1006l${ESC}?25h${ESC}?1049l`);
+    if (process.stdin.isTTY) process.stdin.setRawMode(false);
+  }
+
+  async attach(w: Watcher): Promise<void> {
+    this.watcher = w;
+    const tab = await w.currentTab().catch(() => null);
+    if (tab) this.tab = tab;
+    this.system('connected');
+  }
+
+  // ── x.com 에 요청이 나가는 동작: 하나씩, 사람 속도로 ───────────────
+
+  private enqueue(kind: string, run: (w: Watcher) => Promise<void>): void {
+    const w = this.watcher;
+    if (!w || this.pending.has(kind)) return;
+    this.pending.add(kind);
+    this.queue = this.queue
+      .then(async () => {
+        const wait = this.lastAction + MIN_ACTION_INTERVAL_MS - Date.now();
+        if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+        this.lastAction = Date.now();
+        await run(w);
+      })
+      .catch((e: Error) => this.system(e.message.split('\n')[0]!, 'WARN '))
+      .finally(() => this.pending.delete(kind));
+  }
+
+  private get timeline(): Timeline {
+    return this.timelines[this.tab ?? 'for-you'];
+  }
+
+  private loadMore(): void {
+    const tl = this.timeline;
+    this.enqueue('more', async (w) => {
+      const before = tl.tweets.length;
+      const start = Date.now();
+      this.system('fetching next page');
+      const { pages } = await w.more();
+      const took = ((Date.now() - start) / 1000).toFixed(1);
+      this.system(pages === 0 ? `no next page received in ${took}s` : `loaded ${tl.tweets.length - before} more tweets in ${took}s`);
+    });
+  }
+
+  private refresh(): void {
+    this.enqueue('refresh', async (w) => {
+      this.system('refreshing');
+      await w.refresh();
+      this.system('refreshed');
+    });
+  }
+
+  private switchTab(): void {
+    this.enqueue('tab', async (w) => {
+      const target: HomeTab = (this.tab ?? 'for-you') === 'for-you' ? 'following' : 'for-you';
+      this.system(`switching to ${TAB_LABEL[target]}`);
+      await w.switchTab(target);
+      this.tab = target;
+      this.system(`switched to ${TAB_LABEL[target]}`);
+    });
+  }
+
+  private openDetail(t: Tweet): void {
+    this.mode = 'detail';
+    this.detailScroll = 0;
+    let d = this.details.get(t.id);
+    if (!d || d.replies === 'failed') {
+      d = { tweet: t, parents: [], replies: 'loading' };
+      this.details.set(t.id, d);
+      const detail = d;
+      this.enqueue(`detail:${t.id}`, async (w) => {
+        try {
+          const body = await w.detail(t);
+          if (this.options.dump) dumpPayload({ capturedAt: Date.now(), operation: 'TweetDetail', body });
+          const all = parseTimeline(body);
+          const focal = all.findIndex((x) => x.id === t.id);
+          // 상세 응답은 [상위 트윗들…, 이 트윗, 답글들…] 순서다
+          if (focal >= 0) detail.tweet = { ...all[focal]!, retweetedBy: t.retweetedBy };
+          detail.parents = focal > 0 ? all.slice(0, focal) : [];
+          detail.replies = all.slice(focal + 1).filter((x) => x.id !== t.id);
+        } catch (e) {
+          detail.replies = 'failed';
+          throw e;
+        } finally {
+          this.render();
+        }
+      });
+    }
+    this.detail = d;
+    this.render();
+  }
+
+  private openPhotos(): void {
+    const d = this.detail;
+    if (!d) return;
+    const media = [...d.tweet.media, ...(d.tweet.quoted?.media ?? [])];
+    if (media.length === 0) return this.system('no attachments');
+    this.photos = media;
+    this.photoIndex = 0;
+    this.mode = 'photo';
+    this.render(true);
+  }
+
+  private openInBrowser(url: string): void {
+    const cmd = process.platform === 'darwin' ? 'open' : 'xdg-open';
+    spawn(cmd, [url], { stdio: 'ignore', detached: true }).on('error', () => this.system(`cannot open ${url}`, 'WARN ')).unref();
+  }
+
+  // ── 키 ───────────────────────────────────────────────────────────
+
+  private onKey(key: string): void {
+    if (key === 'ctrl-c') return this.options.onQuit();
+    // 보스 키는 어느 화면에서든 같은 키로 동작해야 한다
+    if (key === 'b' || key === 'esc') return this.toggleBoss();
+    // 가짜 화면에서는 다른 키를 모두 무시한다 (옆에서 보는 사람 앞에서 실수로 트윗이 나오지 않게)
+    if (this.boss) return;
+    if (this.mode === 'feed') this.onFeedKey(key);
+    else if (this.mode === 'detail') this.onDetailKey(key);
+    else this.onPhotoKey(key);
+  }
+
+  private onFeedKey(key: string): void {
+    const tl = this.timeline;
+    switch (key) {
+      case 'j': case 'down': case 'wheeldown':
+        if (tl.atEnd) this.loadMore();
+        else tl.move(1);
+        break;
+      case 'k': case 'up': case 'wheelup': tl.move(-1); break;
+      case 'ctrl-d': case 'pagedown': case 'space':
+        if (tl.atEnd) this.loadMore();
+        else tl.move(HALF_PAGE_TWEETS);
+        break;
+      case 'ctrl-u': case 'pageup': tl.move(-HALF_PAGE_TWEETS); break;
+      case 'g': case 'home': tl.move(-tl.tweets.length); break;
+      case 'G': case 'end': tl.move(tl.tweets.length); break;
+      case 'enter': case 'l': case 'right': if (tl.current) this.openDetail(tl.current); return;
+      case 'o': if (tl.current) this.openInBrowser(tweetUrl(tl.current)); return;
+      case 'm': this.loadMore(); return;
+      case 'r': this.refresh(); return;
+      case 'f': this.switchTab(); return;
+      case 'q': return this.options.onQuit();
+      default: return;
+    }
+    this.render();
+  }
+
+  private onDetailKey(key: string): void {
+    const page = Math.max(1, Math.floor(this.listHeight / 2));
+    switch (key) {
+      case 'j': case 'down': this.detailScroll++; break;
+      case 'k': case 'up': this.detailScroll--; break;
+      case 'wheeldown': this.detailScroll += WHEEL_LINES; break;
+      case 'wheelup': this.detailScroll -= WHEEL_LINES; break;
+      case 'ctrl-d': case 'pagedown': case 'space': this.detailScroll += page; break;
+      case 'ctrl-u': case 'pageup': this.detailScroll -= page; break;
+      case 'g': case 'home': this.detailScroll = 0; break;
+      case 'G': case 'end': this.detailScroll = Number.MAX_SAFE_INTEGER; break;
+      case 'p': return this.openPhotos();
+      case 'o': if (this.detail) this.openInBrowser(tweetUrl(this.detail.tweet)); return;
+      case 'q': case 'h': case 'left': case 'backspace': this.mode = 'feed'; break;
+      default: return;
+    }
+    this.render();
+  }
+
+  private onPhotoKey(key: string): void {
+    switch (key) {
+      case 'l': case 'j': case 'right': case 'down': case 'space':
+        this.photoIndex = (this.photoIndex + 1) % this.photos.length;
+        break;
+      case 'h': case 'k': case 'left': case 'up':
+        this.photoIndex = (this.photoIndex - 1 + this.photos.length) % this.photos.length;
+        break;
+      case 'o': { const m = this.photos[this.photoIndex]; if (m) this.openInBrowser(m.link); return; }
+      case 'q': case 'backspace': case 'p': this.mode = 'detail'; break;
+      default: return;
+    }
+    this.render(true);
+  }
+
+  private toggleBoss(): void {
+    this.boss = !this.boss;
+    clearTimeout(this.bossTimer);
+    if (this.boss) {
+      // 화면이 비어 보이지 않게 바로 채운다. 시각은 지난 몇십 초에 흩어 놓아 계속 돌던 로그처럼 보이게
+      const n = this.rows;
+      let at = Date.now() - n * 500;
+      this.bossLines = [];
+      for (let i = 0; i < n; i++) {
+        at += randInt(50, 900, Math.random);
+        this.bossLines.push(fakeLogLine(Math.random, new Date(Math.min(at, Date.now()))));
+      }
+      this.bossTick();
+    }
+    this.render(true);
+  }
+
+  private bossTick(): void {
+    // 실제 로그처럼 간격이 들쭉날쭉하게, 가끔은 몇 줄씩 몰아서
+    this.bossTimer = setTimeout(() => {
+      const burst = Math.random() < 0.15 ? randInt(3, 8, Math.random) : 1;
+      for (let i = 0; i < burst; i++) this.bossLines.push(fakeLogLine());
+      this.bossLines = this.bossLines.slice(-this.rows);
+      this.render();
+      this.bossTick();
+    }, randInt(120, 900, Math.random));
+  }
+
+  // ── 그리기 ───────────────────────────────────────────────────────
+
+  private get rows(): number {
+    return this.out.rows ?? 24;
+  }
+  private get cols(): number {
+    return this.out.columns ?? 80;
+  }
+  /** 마지막 줄은 상태 표시줄 */
+  private get listHeight(): number {
+    return Math.max(1, this.rows - 1);
+  }
+
+  /** 여러 번 불려도 한 번만 그린다. clear: 이미지 등 남은 것을 지우고 새로 그린다 */
+  render(clear = false): void {
+    if (!this.started) return;
+    if (clear) this.out.write(`${clearImages(this.imageProtocol)}${ESC}2J`);
+    if (this.renderQueued) return;
+    this.renderQueued = true;
+    setImmediate(() => {
+      this.renderQueued = false;
+      if (!this.started) return;
+      if (this.boss) return this.paint(this.bossLines.slice(-this.rows).map((l) => truncateWidth(l, this.cols)), null);
+      if (this.mode === 'photo') return this.paintPhoto();
+      if (this.mode === 'detail') return this.paintDetail();
+      this.paintFeed();
+    });
+  }
+
+  /** 화면 전체를 덮어쓴다. status 가 null 이면 상태 표시줄 없이 lines 로만 채운다 */
+  private paint(lines: string[], status: string | null): void {
+    const height = status === null ? this.rows : this.listHeight;
+    const body = Array.from({ length: height }, (_, i) => (lines[i] ?? '') + `${ESC}K`);
+    if (status !== null) body.push(status + `${ESC}K`);
+    this.out.write(`${ESC}H` + body.join('\r\n'));
+  }
+
+  private statusLine(left: string, right: string): string {
+    const width = this.cols;
+    const r = displayWidth(right) + 1 < width / 2 ? right : '';
+    const l = padWidth(left, Math.max(0, width - displayWidth(r)));
+    return dim(l + r);
+  }
+
+  private tweetLines(t: Tweet, selected: boolean): string[] {
+    const width = this.cols;
+    const b = tweetBlock(t, width);
+    const plain = `${b.prefix} ${b.who}${b.meta ? ' ' + b.meta : ''}`;
+    let header: string;
+    if (selected) header = reverse(padWidth(plain, width));
+    else if (displayWidth(plain) > width) header = dim(truncateWidth(plain, width));
+    else header = `${dim(b.prefix)} ${bold(b.who)}${b.meta ? ' ' + dim(b.meta) : ''}`;
+    return [header, ...b.body.map((l) => truncateWidth(l, width)), ...b.quote.map((l) => dim(truncateWidth(l, width)))];
+  }
+
+  private paintFeed(): void {
+    const tl = this.timeline;
+    const height = this.listHeight;
+    // 선택한 트윗이 화면 안에 들어오도록 맨 위 위치를 조정
+    if (tl.selected < tl.top) tl.top = tl.selected;
+    const heightOf = (i: number) => this.tweetLines(tl.tweets[i]!, false).length;
+    while (tl.top < tl.selected) {
+      let used = 0;
+      for (let i = tl.top; i <= tl.selected; i++) used += heightOf(i);
+      if (used <= height) break;
+      tl.top++;
+    }
+    const lines: string[] = [];
+    for (let i = tl.top; i < tl.tweets.length && lines.length < height; i++) lines.push(...this.tweetLines(tl.tweets[i]!, i === tl.selected));
+    if (tl.tweets.length === 0) lines.push(dim(`${formatTimestamp(new Date())} INFO  [bootstrap] waiting for timeline…`));
+
+    const tab = this.tab ? TAB_LABEL[this.tab] : '…';
+    const pos = tl.tweets.length ? `${tl.selected + 1}/${tl.tweets.length}` : '0/0';
+    this.paint(lines.slice(0, height), this.statusLine(` feed-worker.log [${tab}] ${pos} — ${this.status}`, 'j/k enter f:tab r m o b q '));
+  }
+
+  private paintDetail(): void {
+    const d = this.detail;
+    if (!d) return;
+    const width = this.cols;
+    const all = detailLines(d.tweet, width, d.replies, d.parents);
+    const height = this.listHeight;
+    this.detailScroll = Math.max(0, Math.min(this.detailScroll, all.length - height));
+    const lines = all.slice(this.detailScroll, this.detailScroll + height).map((l) => {
+      const t = truncateWidth(l, width);
+      // key/value 의 key 는 흐리게
+      const kv = /^([a-z_.]+:?)( +)(.*)$/.exec(t);
+      return kv && !t.startsWith(' ') ? dim(kv[1]! + kv[2]!) + kv[3]! : t;
+    });
+    const media = d.tweet.media.length + (d.tweet.quoted?.media.length ?? 0);
+    const end = Math.min(all.length, this.detailScroll + height);
+    this.paint(
+      lines,
+      this.statusLine(` event ${d.tweet.id} ${end}/${all.length} — ${this.status}`, `j/k ${media ? 'p:photos ' : ''}o q:back b `),
+    );
+  }
+
+  private paintPhoto(): void {
+    const m = this.photos[this.photoIndex];
+    if (!m) return;
+    const label = `${m.type} ${this.photoIndex + 1}/${this.photos.length}${m.type !== 'photo' ? ' (thumbnail, o: play in browser)' : ''}`;
+    const status = this.statusLine(` attachment ${label}`, 'h/l o q:back b ');
+    if (this.imageProtocol === 'none') {
+      return this.paint(
+        [`this terminal can't draw images (TL_IMAGE=iterm|kitty to force)`, '', m.link, '', 'press o to open in the browser'],
+        status,
+      );
+    }
+    this.paint([dim('loading image…')], status);
+    const index = this.photoIndex;
+    const { cols, rows } = fitCells(m.width, m.height, this.cols, this.listHeight);
+    fetchImage(imageUrl(m, this.imageProtocol))
+      .then((data) => {
+        // 받는 사이에 다른 화면으로 갔으면 그리지 않는다
+        if (!this.started || this.boss || this.mode !== 'photo' || this.photoIndex !== index) return;
+        this.out.write(`${ESC}H${ESC}2K${encodeImage(data, this.imageProtocol, cols, rows)}`);
+      })
+      .catch((e: Error) => this.system(`image: ${e.message}`, 'WARN '));
+  }
+}

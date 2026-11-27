@@ -8,8 +8,9 @@ import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, type BrowserContext, type Page } from 'playwright-core';
-import { matchOperation } from '../shared/protocol.ts';
+import { matchOperation, operationName } from '../shared/protocol.ts';
 import type { Feed } from './feed.ts';
+import { tweetUrl, type Tweet } from './tweet.ts';
 
 // 로그인 세션(쿠키)이 저장되는 전용 프로필. 평소 쓰는 Chrome 프로필과 분리되어 있다. 레포 밖에 둔다.
 export const PROFILE_DIR = process.env.TL_PROFILE_DIR ?? join(homedir(), '.local', 'share', 'tl', 'chrome-profile');
@@ -17,7 +18,15 @@ export const PROFILE_DIR = process.env.TL_PROFILE_DIR ?? join(homedir(), '.local
 const HOME_URL = 'https://x.com/home';
 const VIEWPORT = { width: 1280, height: 900 };
 
-async function open(minimized: boolean): Promise<{ context: BrowserContext; page: Page }> {
+interface Opened {
+  context: BrowserContext;
+  /** 홈 타임라인 탭 */
+  page: Page;
+  /** 트윗 상세(답글)를 여는 탭. 홈 탭의 스크롤 위치를 잃지 않으려고 따로 둔다 */
+  detailPage: Page;
+}
+
+async function open(minimized: boolean): Promise<Opened> {
   // channel: 'chrome' → 설치된 Google Chrome 을 쓴다 (별도 브라우저 다운로드 없음)
   // --use-mock-keychain 제외: login() 에서 일반 Chrome 이 실제 키체인으로 암호화해 저장한 쿠키를 읽기 위해
   const context = await chromium.launchPersistentContext(PROFILE_DIR, {
@@ -27,13 +36,16 @@ async function open(minimized: boolean): Promise<{ context: BrowserContext; page
     ignoreDefaultArgs: ['--use-mock-keychain'],
   });
   const page = context.pages()[0] ?? (await context.newPage());
+  // 탭을 새로 열면 최소화가 풀리므로, 상세용 탭도 최소화하기 전에 미리 연다
+  // (같은 창의 뒤쪽 탭이 되어도 Playwright 가 포커스를 흉내 내서 홈 탭은 계속 visible 로 동작한다)
+  const detailPage = await context.newPage();
   if (minimized) {
     const cdp = await context.newCDPSession(page);
     const { windowId } = await cdp.send('Browser.getWindowForTarget');
     await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } });
     await cdp.detach();
   }
-  return { context, page };
+  return { context, page, detailPage };
 }
 
 const isLoginUrl = (url: string) => /\/(login|i\/flow\/login)\b/.test(url) || url === 'https://x.com/';
@@ -72,14 +84,25 @@ const WHEEL_STEP_INTERVAL_MS = 200;
 const MAX_WHEEL_STEPS = 8;
 const RESPONSE_WAIT_MS = 3000;
 
+export type HomeTab = 'for-you' | 'following';
+const TAB_INDEX: Record<HomeTab, number> = { 'for-you': 0, following: 1 };
+const TAB_SELECTOR = '[data-testid="primaryColumn"] [role="tablist"] [role="tab"]';
+const DETAIL_TIMEOUT_MS = 15_000;
+
 export interface Watcher {
   more(): Promise<MoreResult>;
   refresh(): Promise<void>;
+  /** 페이지에서 지금 선택된 홈 탭 (찾지 못하면 null) */
+  currentTab(): Promise<HomeTab | null>;
+  /** 홈 탭을 클릭해서 바꾼다. 받은 타임라인 응답 수를 돌려준다 (X 가 캐시를 쓰면 0) */
+  switchTab(tab: HomeTab): Promise<number>;
+  /** 트윗 페이지를 상세용 탭에서 열고 TweetDetail 응답(본문 + 답글)을 돌려준다 */
+  detail(t: Pick<Tweet, 'id' | 'author'>): Promise<unknown>;
   close(): Promise<void>;
 }
 
-export async function watch(feed: Feed, options: { show: boolean }): Promise<Watcher> {
-  const { context, page } = await open(!options.show);
+export async function watch(feed: Pick<Feed, 'ingest' | 'system'>, options: { show: boolean }): Promise<Watcher> {
+  const { context, page, detailPage } = await open(!options.show);
   let pages = 0;
   let tweets = 0;
 
@@ -101,7 +124,13 @@ export async function watch(feed: Feed, options: { show: boolean }): Promise<Wat
     await context.close();
     throw new Error('not logged in — run `npm run tl -- login` first');
   }
-  await page.mouse.move(VIEWPORT.width / 2, VIEWPORT.height / 2);
+  const center = () => page.mouse.move(VIEWPORT.width / 2, VIEWPORT.height / 2);
+  await center();
+
+  /** 응답이 하나라도 올 때까지 기다린다 */
+  const waitForPage = async (since: number, ms: number) => {
+    for (let waited = 0; pages === since && waited < ms; waited += 250) await page.waitForTimeout(250);
+  };
 
   return {
     // 사람이 휠을 굴리는 것과 같은 입력 → 바닥에 닿으면 페이지가 스스로 다음 페이지를 요청한다
@@ -112,12 +141,32 @@ export async function watch(feed: Feed, options: { show: boolean }): Promise<Wat
         await page.waitForTimeout(WHEEL_STEP_INTERVAL_MS);
       }
       // 요청이 나간 뒤 응답이 늦게 올 수 있으니 잠깐 더 기다린다
-      for (let waited = 0; pages === start.pages && waited < RESPONSE_WAIT_MS; waited += 250) await page.waitForTimeout(250);
+      await waitForPage(start.pages, RESPONSE_WAIT_MS);
       return { pages: pages - start.pages, tweets: tweets - start.tweets };
     },
     refresh: async () => {
       await page.reload({ waitUntil: 'domcontentloaded' });
-      await page.mouse.move(VIEWPORT.width / 2, VIEWPORT.height / 2);
+      await center();
+    },
+    currentTab: async () => {
+      const tabs = page.locator(TAB_SELECTOR);
+      if ((await tabs.count()) < 2) return null;
+      return (await tabs.nth(1).getAttribute('aria-selected')) === 'true' ? 'following' : 'for-you';
+    },
+    switchTab: async (tab) => {
+      const start = pages;
+      // 사람이 탭을 누르는 것과 같은 클릭. 페이지가 해당 타임라인을 스스로 요청한다
+      await page.locator(TAB_SELECTOR).nth(TAB_INDEX[tab]).click({ timeout: 5000 });
+      await center();
+      await waitForPage(start, RESPONSE_WAIT_MS);
+      return pages - start;
+    },
+    detail: async (t) => {
+      const [res] = await Promise.all([
+        detailPage.waitForResponse((r) => operationName(r.url()) === 'TweetDetail' && r.ok(), { timeout: DETAIL_TIMEOUT_MS }),
+        detailPage.goto(tweetUrl(t), { waitUntil: 'domcontentloaded' }),
+      ]);
+      return res.json();
     },
     close: () => context.close(),
   };

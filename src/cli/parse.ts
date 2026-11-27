@@ -1,13 +1,22 @@
 // x.com GraphQL 타임라인 응답 → Tweet[]
 // 응답 구조는 공개 스펙이 아니라 언제든 바뀔 수 있으므로, 모르는 모양은 버리고 넘어간다(throw 하지 않는다).
-import type { Tweet } from './tweet.ts';
+import type { Media, Metrics, Tweet } from './tweet.ts';
 
 type Json = any; // 비공식 응답이라 타입을 강제하지 않는다
 
 const TWITTER_EPOCH_MS = 1288834974657n;
 
+/** 홈(추천·팔로잉)과 트윗 상세(TweetDetail) 응답의 instructions 위치 */
+function instructionsOf(body: Json): Json[] {
+  return (
+    body?.data?.home?.home_timeline_urt?.instructions ??
+    body?.data?.threaded_conversation_with_injections_v2?.instructions ??
+    []
+  );
+}
+
 export function parseTimeline(body: Json): Tweet[] {
-  const instructions: Json[] = body?.data?.home?.home_timeline_urt?.instructions ?? [];
+  const instructions = instructionsOf(body);
   const tweets: Tweet[] = [];
 
   for (const ins of instructions) {
@@ -60,18 +69,56 @@ export function toTweet(raw: Json): Tweet | null {
   const id: string = r.rest_id ?? legacy.id_str ?? '';
   const quotedRaw = unwrap(r.quoted_status_result?.result);
   const quoted = quotedRaw?.legacy
-    ? { screenName: userOf(quotedRaw).screenName, text: textOf(quotedRaw) }
+    ? {
+        id: String(quotedRaw.rest_id ?? quotedRaw.legacy.id_str ?? ''),
+        ...userOf(quotedRaw),
+        text: textOf(quotedRaw),
+        media: mediaOf(quotedRaw.legacy),
+      }
     : undefined;
+  const media = mediaOf(legacy);
 
   return {
     id,
     author,
     text: textOf(r),
     createdAt: timeOf(id, legacy.created_at),
-    mediaCount: legacy.extended_entities?.media?.length ?? legacy.entities?.media?.length ?? 0,
+    mediaCount: legacy.extended_entities?.media?.length ?? legacy.entities?.media?.length ?? media.length,
+    media,
+    metrics: metricsOf(r),
+    liked: legacy.favorited === true,
     retweetedBy: undefined,
+    replyTo: legacy.in_reply_to_screen_name ?? undefined,
     quoted,
   };
+}
+
+const num = (v: unknown) => (typeof v === 'number' ? v : Number(v) || 0);
+
+function metricsOf(r: Json): Metrics {
+  const l = r.legacy;
+  const views = r.views?.count;
+  return {
+    replies: num(l.reply_count),
+    retweets: num(l.retweet_count),
+    quotes: num(l.quote_count),
+    likes: num(l.favorite_count),
+    bookmarks: num(l.bookmark_count),
+    views: views === undefined ? undefined : num(views),
+  };
+}
+
+function mediaOf(legacy: Json): Media[] {
+  const list: Json[] = legacy?.extended_entities?.media ?? legacy?.entities?.media ?? [];
+  return list
+    .filter((m) => typeof m?.media_url_https === 'string')
+    .map((m) => ({
+      type: m.type === 'video' || m.type === 'animated_gif' ? m.type : 'photo',
+      url: m.media_url_https,
+      link: m.expanded_url ?? m.media_url_https,
+      width: m.original_info?.width,
+      height: m.original_info?.height,
+    }));
 }
 
 function textOf(r: Json): string {

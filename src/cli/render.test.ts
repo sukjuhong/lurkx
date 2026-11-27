@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanText, renderTweet } from './render.ts';
+import { cleanText, detailLines, renderTweet } from './render.ts';
 import { displayWidth, wrap } from './width.ts';
 import type { Tweet } from './tweet.ts';
 
@@ -21,6 +21,7 @@ test('줄바꿈: 폭을 넘지 않고, 원문 줄바꿈 유지, 긴 단어는 �
 test('장식용 유니코드 정리', () => {
   assert.equal(cleanText('𝐊𝐈 𝐒𝐄𝐎 ＮＥＷ'), 'KI SEO NEW');
   assert.equal(cleanText('a\n\n\n\nb  \n'), 'a\n\nb');
+  assert.equal(cleanText('ㅋㅋㅋ ㅠㅠ ＡＢ'), 'ㅋㅋㅋ ㅠㅠ AB'); // 한글 자모는 그대로
 });
 
 const tweet: Tweet = {
@@ -29,8 +30,11 @@ const tweet: Tweet = {
   text: '첫 줄\n둘째 줄은 조금 더 길어서 다음 줄로 넘어갑니다',
   createdAt: new Date(2026, 10, 27, 10, 38, 55, 924),
   mediaCount: 1,
+  media: [{ type: 'photo', url: 'https://pbs.twimg.com/media/abc.jpg', link: 'https://x.com/alice/status/1/photo/1', width: 800, height: 600 }],
+  metrics: { replies: 2, retweets: 0, quotes: 0, likes: 12_345, bookmarks: 0, views: 555 },
+  liked: true,
   retweetedBy: 'bob',
-  quoted: { screenName: 'q', text: '인용' },
+  quoted: { id: '2', screenName: 'q', name: 'Q', text: '인용', media: [] },
 };
 
 test('여러 줄 렌더링: 헤더 + 들여쓴 본문', () => {
@@ -46,4 +50,15 @@ test('한 줄 렌더링', () => {
     renderTweet(tweet, { style: false, width: 30, oneline: true }),
     '2026-11-27 10:38:55.924 INFO  [feed-worker] @alice via=@bob media=1: 첫 줄 ⏎ 둘째 줄은 조금 더 길어서 다음 줄로 넘어갑니다 quote=@q: 인용',
   );
+});
+
+test('상세 화면: key/value + 본문 + 첨부 + 답글', () => {
+  const reply: Tweet = { ...tweet, id: '3', text: '답글', retweetedBy: undefined, replyTo: 'alice', quoted: undefined, mediaCount: 0, media: [] };
+  const out = detailLines(tweet, 40, [reply]);
+  assert.ok(out.includes('author      @alice (A)'), out.join('\n'));
+  assert.ok(out.includes('url         https://x.com/alice/status/1'));
+  assert.ok(out.includes('metrics     replies=2 retweets=0 quotes=0 likes=12.3k views=555 liked=true'));
+  assert.ok(out.includes('    [1] photo 800x600 https://pbs.twimg.com/media/abc.jpg'));
+  assert.ok(out.at(-1)!.endsWith('답글'));
+  assert.deepEqual(detailLines(tweet, 40, 'loading').slice(-2), ['replies:', '    loading…']);
 });
