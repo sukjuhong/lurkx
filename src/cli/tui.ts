@@ -28,6 +28,9 @@ const underline = (s: string) => `${ESC}4m${s}${ESC}24m`;
 // 키를 연타해도 사람 속도 이상으로 x.com 에 요청이 나가지 않게
 const MIN_ACTION_INTERVAL_MS = 1500;
 const HALF_PAGE_TWEETS = 5;
+// x.com 요청이 진행되는 동안 상태 표시줄에 돌리는 스피너 (npm 등 CLI 도구가 쓰는 점자 스피너)
+const SPINNER = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
+const SPINNER_INTERVAL_MS = 100;
 const WHEEL_LINES = 3;
 // 상세 화면 썸네일: 원본 비율대로 최대 24x8 칸(칸은 세로가 가로의 2배) 안에 그린다
 const THUMB_MAX_COLS = 24;
@@ -65,7 +68,10 @@ const TAB_LABEL: Record<HomeTab, string> = { 'for-you': 'for-you', following: 'f
 export class Tui {
   private out = process.stdout;
   private timelines: Record<HomeTab, Timeline> = { 'for-you': new Timeline(), following: new Timeline() };
+  /** 화면에 보여주는 탭. f 를 누르면 바로 바뀐다 */
   private tab: HomeTab | null = null;
+  /** 숨은 Chrome 페이지에서 실제로 선택된 탭. 클릭이 끝나야 바뀐다 */
+  private pageTab: HomeTab | null = null;
   private mode: Mode = 'feed';
   private boss = false;
   private bossLines: string[] = [];
@@ -91,6 +97,10 @@ export class Tui {
   private queue: Promise<void> = Promise.resolve();
   private pending = new Set<string>();
   private lastAction = 0;
+  private spinnerFrame = 0;
+  /** 빈 목록의 'loading …' 줄에 찍을 시각 (다시 그릴 때마다 바뀌지 않게) */
+  private loadingSince = new Date();
+  private spinnerTimer: NodeJS.Timeout | undefined;
   private started = false;
   /** / 입력 중인 검색어 (null 이면 입력 중 아님) */
   private searchInput: string | null = null;
@@ -110,7 +120,9 @@ export class Tui {
   ingest(payload: CapturePayload): number {
     if (this.options.dump) dumpPayload(payload);
     const tab = TAB_OF[payload.operation];
-    this.tab ??= tab; // X 는 마지막에 고른 탭을 기억하므로, 처음 받은 응답의 탭이 지금 탭이다
+    // X 는 마지막에 고른 탭을 기억하므로, 처음 받은 응답의 탭이 지금 탭이다
+    this.tab ??= tab;
+    this.pageTab ??= tab;
     const added = this.timelines[tab].add(parseTimeline(payload.body));
     if (added > 0) this.render();
     return added;
@@ -152,6 +164,7 @@ export class Tui {
     this.started = false;
     clearTimeout(this.bossTimer);
     clearTimeout(this.idleTimer);
+    clearInterval(this.spinnerTimer);
     this.out.write(`${clearImages(this.imageProtocol)}${ESC}?1000l${ESC}?1006l${ESC}?25h${ESC}?1049l`);
     if (process.stdin.isTTY) process.stdin.setRawMode(false);
   }
@@ -159,7 +172,7 @@ export class Tui {
   async attach(w: Watcher): Promise<void> {
     this.watcher = w;
     const tab = await w.currentTab().catch(() => null);
-    if (tab) this.tab = tab;
+    if (tab) this.tab = this.pageTab = tab;
     this.system('connected');
   }
 
@@ -169,6 +182,7 @@ export class Tui {
     const w = this.watcher;
     if (!w || this.pending.has(kind)) return;
     this.pending.add(kind);
+    this.updateSpinner();
     this.queue = this.queue
       .then(async () => {
         const wait = this.lastAction + MIN_ACTION_INTERVAL_MS - Date.now();
@@ -177,7 +191,30 @@ export class Tui {
         await run(w);
       })
       .catch((e: Error) => this.system(e.message.split('\n')[0]!, 'WARN '))
-      .finally(() => this.pending.delete(kind));
+      .finally(() => {
+        this.pending.delete(kind);
+        this.updateSpinner();
+        this.render();
+      });
+  }
+
+  /** 진행 중인 요청이 있으면 스피너를 돌리고, 없으면 멈춘다 */
+  private updateSpinner(): void {
+    if (this.pending.size > 0 && !this.spinnerTimer) {
+      this.spinnerTimer = setInterval(() => {
+        this.spinnerFrame = (this.spinnerFrame + 1) % SPINNER.length;
+        // 사진 화면은 다시 그리면 이미지를 또 보내므로 돌리지 않는다
+        if (!this.boss && this.mode !== 'photo') this.render();
+      }, SPINNER_INTERVAL_MS);
+    } else if (this.pending.size === 0 && this.spinnerTimer) {
+      clearInterval(this.spinnerTimer);
+      this.spinnerTimer = undefined;
+    }
+  }
+
+  /** 상태 표시줄 메시지 앞에 붙는 스피너 */
+  private get busyMark(): string {
+    return this.pending.size > 0 ? `${SPINNER[this.spinnerFrame]} ` : '';
   }
 
   private get timeline(): Timeline {
@@ -204,13 +241,32 @@ export class Tui {
     });
   }
 
+  /** f: 화면은 바로 바꾸고, 숨은 Chrome 의 탭 클릭은 뒤에서 한다 */
   private switchTab(): void {
+    this.tab = (this.tab ?? 'for-you') === 'for-you' ? 'following' : 'for-you';
+    this.loadingSince = new Date();
+    this.system(`switching to ${TAB_LABEL[this.tab]}`);
+    this.syncPageTab();
+  }
+
+  /** 페이지 탭을 화면 탭에 맞춘다. f 를 연달아 눌러도 실행 시점의 화면 탭으로 한 번만 클릭한다 */
+  private syncPageTab(): void {
     this.enqueue('tab', async (w) => {
-      const target: HomeTab = (this.tab ?? 'for-you') === 'for-you' ? 'following' : 'for-you';
-      this.system(`switching to ${TAB_LABEL[target]}`);
-      await w.switchTab(target);
-      this.tab = target;
-      this.system(`switched to ${TAB_LABEL[target]}`);
+      const target = this.tab;
+      if (!target || target === this.pageTab) return;
+      try {
+        await w.switchTab(target);
+        this.pageTab = target;
+        if (this.tab === target) this.system(`switched to ${TAB_LABEL[target]}`);
+      } catch (e) {
+        // 클릭이 실패하면 화면도 페이지에 맞춰 되돌린다
+        this.tab = this.pageTab;
+        throw e;
+      } finally {
+        this.render();
+      }
+      // 클릭하는 사이에 f 를 또 눌렀으면 한 번 더 맞춘다
+      if (this.tab !== this.pageTab) queueMicrotask(() => this.syncPageTab());
     });
   }
 
@@ -562,7 +618,10 @@ export class Tui {
     }
     const lines: string[] = [];
     for (let i = tl.top; i < tl.tweets.length && lines.length < height; i++) lines.push(...this.tweetLines(tl.tweets[i]!, i === tl.selected));
-    if (tl.tweets.length === 0) lines.push(dim(`${formatTimestamp(new Date())} INFO  [bootstrap] waiting for timeline…`));
+    if (tl.tweets.length === 0) {
+      const what = this.tab ? `loading ${TAB_LABEL[this.tab]}…` : 'waiting for timeline…';
+      lines.push(dim(`${formatTimestamp(this.loadingSince)} INFO  [bootstrap] ${what}`));
+    }
 
     const tab = this.tab ? TAB_LABEL[this.tab] : '…';
     const pos = tl.tweets.length ? `${tl.selected + 1}/${tl.tweets.length}` : '0/0';
@@ -570,7 +629,7 @@ export class Tui {
     const status =
       this.searchInput !== null
         ? `/${this.searchInput}${reverse(' ')}` + dim('  enter: search  backspace on empty: cancel')
-        : this.statusLine(` feed-worker.log [${tab}] ${pos} — ${this.status}`, 'j/k enter / n f r m o b q ');
+        : this.statusLine(` feed-worker.log [${tab}] ${pos} — ${this.busyMark}${this.status}`, 'j/k enter / n f r m o b q ');
     this.paint(lines.slice(0, height), status);
   }
 
@@ -612,7 +671,7 @@ export class Tui {
     const photos = media.length ? `p:${this.thumbs ? 'hide' : 'show'} photos P:full ` : '';
     const hints = `j/k ]/[ enter ${photos}o q:back b `;
     const depth = this.detailStack.length > 0 ? ` depth=${this.detailStack.length + 1}` : '';
-    this.paint(lines, this.statusLine(` event ${d.tweet.id}${depth} ${end}/${all.length} — ${this.status}`, hints));
+    this.paint(lines, this.statusLine(` event ${d.tweet.id}${depth} ${end}/${all.length} — ${this.busyMark}${this.status}`, hints));
     if (thumbs.length === 0) return;
     const seq = this.paintSeq;
     this.thumbTimer = setTimeout(() => this.drawThumbs(seq, thumbs.map((x) => ({ ...x, media: media[x.index]! }))), THUMB_DEBOUNCE_MS);
