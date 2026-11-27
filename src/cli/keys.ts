@@ -2,11 +2,11 @@
 const CSI_NAMES: Record<string, string> = {
   '\x1b[A': 'up', '\x1b[B': 'down', '\x1b[C': 'right', '\x1b[D': 'left',
   '\x1bOA': 'up', '\x1bOB': 'down', '\x1bOC': 'right', '\x1bOD': 'left',
-  '\x1b[H': 'home', '\x1b[F': 'end', '\x1b[5~': 'pageup', '\x1b[6~': 'pagedown',
+  '\x1b[Z': 'shift-tab', '\x1b[H': 'home', '\x1b[F': 'end', '\x1b[5~': 'pageup', '\x1b[6~': 'pagedown',
 };
 const CONTROL_NAMES: Record<string, string> = {
   '\r': 'enter', '\n': 'enter', '\x7f': 'backspace', '\b': 'backspace',
-  '\x03': 'ctrl-c', '\x04': 'ctrl-d', '\x15': 'ctrl-u', '\x07': 'ctrl-g', ' ': 'space',
+  '\x03': 'ctrl-c', '\x04': 'ctrl-d', '\x15': 'ctrl-u', '\x07': 'ctrl-g', '\t': 'tab', ' ': 'space',
 };
 
 export function parseKeys(s: string): string[] {

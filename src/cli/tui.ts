@@ -13,7 +13,7 @@ import { clearImages, detectImageProtocol, encodeImage, fetchImage, fitCells, im
 import { parseKeys } from './keys.ts';
 import { findMatch, highlight, matchPosition } from './search.ts';
 import { parseConversation, parseTimeline } from './parse.ts';
-import { cleanText, detailLines, formatTimestamp, parseThumbMark, tweetBlock } from './render.ts';
+import { cleanText, detailLines, detailView, formatTimestamp, parseThumbMark, tweetBlock } from './render.ts';
 import { TAB_OF, Timeline } from './store.ts';
 import { tweetUrl, type Media, type Tweet } from './tweet.ts';
 import { displayWidth, padWidth, truncateWidth } from './width.ts';
@@ -52,6 +52,13 @@ interface Detail {
   parents: Tweet[];
   replies: Replies;
 }
+/** 답글로 들어갈 때 쌓아 두는 이전 상세 화면 상태. q 로 돌아오면 그대로 복원한다 */
+interface DetailFrame {
+  detail: Detail;
+  scroll: number;
+  thumbs: boolean;
+  selected: number | null;
+}
 
 const TAB_LABEL: Record<HomeTab, string> = { 'for-you': 'for-you', following: 'following' };
 
@@ -68,6 +75,9 @@ export class Tui {
   private details = new Map<string, Detail>();
   private detail: Detail | undefined;
   private detailScroll = 0;
+  /** 상세 화면에서 고른 답글·상위 트윗 (detailView 의 blocks 위치). null 이면 고르지 않음 */
+  private detailSelected: number | null = null;
+  private detailStack: DetailFrame[] = [];
   private photos: Media[] = [];
   private photoIndex = 0;
   private imageProtocol = detectImageProtocol();
@@ -204,9 +214,56 @@ export class Tui {
     });
   }
 
+  /** 목록에서 연다: 스택을 비우고 새로 시작 */
   private openDetail(t: Tweet): void {
+    this.detailStack = [];
+    this.showDetail(t);
+  }
+
+  /** 상세 화면에서 고른 답글·상위 트윗으로 들어간다: 지금 화면을 스택에 쌓는다 */
+  private enterSelected(): void {
+    const d = this.detail;
+    if (!d) return;
+    const block = this.selectableBlocks()[this.detailSelected ?? -1];
+    if (!block) return this.system('select a reply with ] / [ first');
+    this.detailStack.push({ detail: d, scroll: this.detailScroll, thumbs: this.thumbs, selected: this.detailSelected });
+    this.showDetail(block.tweet);
+  }
+
+  /** 한 단계 뒤로: 스택이 비어 있으면 목록으로 */
+  private detailBack(): void {
+    const frame = this.detailStack.pop();
+    if (!frame) {
+      this.mode = 'feed';
+      return;
+    }
+    this.detail = frame.detail;
+    this.detailScroll = frame.scroll;
+    this.thumbs = frame.thumbs;
+    this.detailSelected = frame.selected;
+  }
+
+  private selectableBlocks() {
+    const d = this.detail;
+    if (!d) return [];
+    return detailView(d.tweet, this.cols, d.replies, d.parents, this.thumbsEnabled ? THUMB_ROWS : 0).blocks;
+  }
+
+  /** ] / [ : 답글·상위 트윗을 하나씩 고르고, 화면 밖이면 그 헤더가 위쪽에 오도록 스크롤 */
+  private selectBlock(dir: 1 | -1): void {
+    const blocks = this.selectableBlocks();
+    if (blocks.length === 0) return this.system('no replies to select');
+    const cur = this.detailSelected;
+    const next = cur === null ? (dir === 1 ? 0 : blocks.length - 1) : Math.max(0, Math.min(blocks.length - 1, cur + dir));
+    this.detailSelected = next;
+    const line = blocks[next]!.line;
+    if (line < this.detailScroll || line >= this.detailScroll + this.listHeight - 2) this.detailScroll = Math.max(0, line - 1);
+  }
+
+  private showDetail(t: Tweet): void {
     this.mode = 'detail';
     this.detailScroll = 0;
+    this.detailSelected = null;
     this.thumbs = false;
     let d = this.details.get(t.id);
     if (!d || d.replies === 'failed') {
@@ -365,8 +422,17 @@ export class Tui {
       case 'G': case 'end': this.detailScroll = Number.MAX_SAFE_INTEGER; break;
       case 'p': return this.toggleThumbs();
       case 'P': return this.openPhotos();
-      case 'o': if (this.detail) this.openInBrowser(tweetUrl(this.detail.tweet)); return;
-      case 'q': case 'h': case 'left': case 'backspace': this.mode = 'feed'; break;
+      case ']': case 'tab': this.selectBlock(1); break;
+      case '[': case 'shift-tab': this.selectBlock(-1); break;
+      case 'enter': case 'l': case 'right': return this.enterSelected();
+      case 'o': {
+        // 답글을 골라 두었으면 그 트윗을, 아니면 지금 트윗을 연다
+        const picked = this.selectableBlocks()[this.detailSelected ?? -1]?.tweet;
+        const t = picked ?? this.detail?.tweet;
+        if (t) this.openInBrowser(tweetUrl(t));
+        return;
+      }
+      case 'q': case 'h': case 'left': case 'backspace': this.detailBack(); break;
       default: return;
     }
     this.render();
@@ -516,7 +582,9 @@ export class Tui {
     const d = this.detail;
     if (!d) return;
     const width = this.cols;
-    const all = detailLines(d.tweet, width, d.replies, d.parents, this.thumbsEnabled ? THUMB_ROWS : 0);
+    const view = detailView(d.tweet, width, d.replies, d.parents, this.thumbsEnabled ? THUMB_ROWS : 0);
+    const all = view.lines;
+    const selectedLine = this.detailSelected === null ? -1 : (view.blocks[this.detailSelected]?.line ?? -1);
     const height = this.listHeight;
     this.detailScroll = Math.max(0, Math.min(this.detailScroll, all.length - height));
     const visible = all.slice(this.detailScroll, this.detailScroll + height);
@@ -533,6 +601,7 @@ export class Tui {
         // 걸쳐 있으면 처음 보이는 줄에만 안내
         return i === 0 || mark.row === 0 ? dim(' '.repeat(THUMB_INDENT) + '[preview — scroll to show]') : '';
       }
+      if (this.detailScroll + i === selectedLine) return reverse(padWidth(l, width));
       const t = truncateWidth(l, width);
       // key/value 의 key 는 흐리게
       const kv = /^([a-z_.]+:?)( +)(.*)$/.exec(t);
@@ -540,8 +609,10 @@ export class Tui {
     });
     const media = [...d.tweet.media, ...(d.tweet.quoted?.media ?? [])];
     const end = Math.min(all.length, this.detailScroll + height);
-    const hints = media.length ? `j/k p:${this.thumbs ? 'hide' : 'show'} photos P:full o q:back b ` : 'j/k o q:back b ';
-    this.paint(lines, this.statusLine(` event ${d.tweet.id} ${end}/${all.length} — ${this.status}`, hints));
+    const photos = media.length ? `p:${this.thumbs ? 'hide' : 'show'} photos P:full ` : '';
+    const hints = `j/k ]/[ enter ${photos}o q:back b `;
+    const depth = this.detailStack.length > 0 ? ` depth=${this.detailStack.length + 1}` : '';
+    this.paint(lines, this.statusLine(` event ${d.tweet.id}${depth} ${end}/${all.length} — ${this.status}`, hints));
     if (thumbs.length === 0) return;
     const seq = this.paintSeq;
     this.thumbTimer = setTimeout(() => this.drawThumbs(seq, thumbs.map((x) => ({ ...x, media: media[x.index]! }))), THUMB_DEBOUNCE_MS);

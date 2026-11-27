@@ -11,6 +11,7 @@ test('키 나누기: 방향키·Esc·마우스 휠·여러 키 한꺼번에', ()
   assert.deepEqual(parseKeys('jk'), ['j', 'k']);
   assert.deepEqual(parseKeys('\x1b[A\x1b[B\x1bOC'), ['up', 'down', 'right']);
   assert.deepEqual(parseKeys('\x1b'), ['esc']);
+  assert.deepEqual(parseKeys('\t\x1b[Z]['), ['tab', 'shift-tab', ']', '[']);
   assert.deepEqual(parseKeys('\x1b[<65;10;5M\x1b[<64;10;5M'), ['wheeldown', 'wheelup']);
   assert.deepEqual(parseKeys('\r\x03\x04\x15\x07 '), ['enter', 'ctrl-c', 'ctrl-d', 'ctrl-u', 'ctrl-g', 'space']);
 });

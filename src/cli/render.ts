@@ -106,7 +106,13 @@ export function parseThumbMark(line: string): { index: number; row: number } | n
   return { index: index!, row: row! };
 }
 
-/** thumbRows > 0 이면 첨부마다 그만큼 썸네일 자리를 비워 둔다. 첨부 번호는 [본문 첨부…, 인용 트윗 첨부…] 순서 */
+export interface DetailView {
+  lines: string[];
+  /** 고를 수 있는 트윗(답글, 그다음 in_reply_to)과 그 헤더 줄 위치. 화면에 나오는 순서 */
+  blocks: { tweet: Tweet; line: number }[];
+}
+
+/** detailView 의 줄만 */
 export function detailLines(
   t: Tweet,
   width: number,
@@ -114,6 +120,18 @@ export function detailLines(
   parents: Tweet[] = [],
   thumbRows = 0,
 ): string[] {
+  return detailView(t, width, replies, parents, thumbRows).lines;
+}
+
+/** thumbRows > 0 이면 첨부마다 그만큼 썸네일 자리를 비워 둔다. 첨부 번호는 [본문 첨부…, 인용 트윗 첨부…] 순서 */
+export function detailView(
+  t: Tweet,
+  width: number,
+  replies: Tweet[] | 'loading' | 'failed',
+  parents: Tweet[] = [],
+  thumbRows = 0,
+): DetailView {
+  const blocks: DetailView['blocks'] = [];
   const kv = (k: string, v: string) => `${k.padEnd(12)}${v}`;
   const m = t.metrics;
   const metrics = [`replies=${count(m.replies)}`, `retweets=${count(m.retweets)}`, `quotes=${count(m.quotes)}`, `likes=${count(m.likes)}`];
@@ -149,6 +167,7 @@ export function detailLines(
   else
     for (const r of replies) {
       const b = tweetBlock(r, width - INDENT.length, 'reply');
+      blocks.push({ tweet: r, line: out.length });
       out.push(`${INDENT}${b.prefix} ${b.who}${b.meta ? ' ' + b.meta : ''}`, ...[...b.body, ...b.quote].map((l) => INDENT + l));
     }
   // 상위 대화는 본문·답글 흐름과 섞이지 않게 맨 아래에 따로 둔다
@@ -156,10 +175,11 @@ export function detailLines(
     out.push('', 'in_reply_to:');
     for (const p of parents) {
       const b = tweetBlock(p, width - INDENT.length, 'parent');
+      blocks.push({ tweet: p, line: out.length });
       out.push(`${INDENT}${b.prefix} ${b.who}${b.meta ? ' ' + b.meta : ''}`, ...[...b.body, ...b.quote].map((l) => INDENT + l));
     }
   }
-  return out;
+  return { lines: out, blocks };
 }
 
 export function renderSystem(message: string, o: Pick<RenderOptions, 'style'>, level = 'INFO '): string {

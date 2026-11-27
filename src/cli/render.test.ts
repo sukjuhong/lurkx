@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanText, detailLines, parseThumbMark, renderTweet } from './render.ts';
+import { cleanText, detailLines, detailView, parseThumbMark, renderTweet } from './render.ts';
 import { displayWidth, wrap } from './width.ts';
 import type { Tweet } from './tweet.ts';
 
@@ -77,4 +77,14 @@ test('상세 화면 섹션 순서: 본문 → 답글 → 상위 대화(in_reply_
   const at = (s: string) => out.indexOf(s);
   assert.ok(at('message:') < at('replies:') && at('replies:') < at('in_reply_to:'), out.join('\n'));
   assert.ok(out.at(-1)!.endsWith('상위'));
+});
+
+test('상세 화면에서 고를 수 있는 트윗: 답글 다음 in_reply_to, 헤더 줄 위치', () => {
+  const parent: Tweet = { ...tweet, id: '0', text: '상위', retweetedBy: undefined, quoted: undefined };
+  const r1: Tweet = { ...tweet, id: '3', text: '답글1', retweetedBy: undefined, quoted: undefined };
+  const r2: Tweet = { ...tweet, id: '4', text: '답글2', retweetedBy: undefined, quoted: undefined };
+  const view = detailView(tweet, 60, [r1, r2], [parent]);
+  assert.deepEqual(view.blocks.map((b) => b.tweet.id), ['3', '4', '0']);
+  for (const b of view.blocks) assert.match(view.lines[b.line]!, /INFO {2}\[(reply|parent)\] @alice/);
+  assert.deepEqual(detailView(tweet, 60, 'loading').blocks, []);
 });
