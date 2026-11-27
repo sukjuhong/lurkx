@@ -69,3 +69,12 @@ test('상세 화면 썸네일 자리: 첨부마다 thumbRows 줄, 인용 트윗 
   assert.deepEqual(marks, [{ index: 0, row: 0 }, { index: 0, row: 1 }, { index: 1, row: 0 }, { index: 1, row: 1 }]);
   assert.equal(detailLines(tweet, 60, []).some((l) => parseThumbMark(l)), false);
 });
+
+test('상세 화면 섹션 순서: 본문 → 답글 → 상위 대화(in_reply_to)는 맨 아래', () => {
+  const parent: Tweet = { ...tweet, id: '0', text: '상위', retweetedBy: undefined, quoted: undefined };
+  const reply: Tweet = { ...tweet, id: '3', text: '답글', retweetedBy: undefined, quoted: undefined };
+  const out = detailLines(tweet, 60, [reply], [parent]);
+  const at = (s: string) => out.indexOf(s);
+  assert.ok(at('message:') < at('replies:') && at('replies:') < at('in_reply_to:'), out.join('\n'));
+  assert.ok(out.at(-1)!.endsWith('상위'));
+});

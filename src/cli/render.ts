@@ -142,13 +142,6 @@ export function detailLines(
     out.push(...wrap(cleanText(q.text) || '(empty)', bodyWidth).map((l) => INDENT + l));
     if (q.media.length > 0) out.push(...mediaLines(q.media, t.media.length));
   }
-  if (parents.length > 0) {
-    out.push('', 'thread:');
-    for (const p of parents) {
-      const b = tweetBlock(p, width - INDENT.length, 'parent');
-      out.push(`${INDENT}${b.prefix} ${b.who}${b.meta ? ' ' + b.meta : ''}`, ...[...b.body, ...b.quote].map((l) => INDENT + l));
-    }
-  }
   out.push('', 'replies:');
   if (replies === 'loading') out.push(`${INDENT}loading…`);
   else if (replies === 'failed') out.push(`${INDENT}failed to load`);
@@ -158,6 +151,14 @@ export function detailLines(
       const b = tweetBlock(r, width - INDENT.length, 'reply');
       out.push(`${INDENT}${b.prefix} ${b.who}${b.meta ? ' ' + b.meta : ''}`, ...[...b.body, ...b.quote].map((l) => INDENT + l));
     }
+  // 상위 대화는 본문·답글 흐름과 섞이지 않게 맨 아래에 따로 둔다
+  if (parents.length > 0) {
+    out.push('', 'in_reply_to:');
+    for (const p of parents) {
+      const b = tweetBlock(p, width - INDENT.length, 'parent');
+      out.push(`${INDENT}${b.prefix} ${b.who}${b.meta ? ' ' + b.meta : ''}`, ...[...b.body, ...b.quote].map((l) => INDENT + l));
+    }
+  }
   return out;
 }
 
