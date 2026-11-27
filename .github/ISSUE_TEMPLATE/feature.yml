@@ -1,0 +1,35 @@
+name: 기능 제안
+description: 새 기능이나 개선
+labels: ["type:feature"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: 하고 싶은 것
+      description: 어떤 상황에서 무엇을 하고 싶은지
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: 범위·메모
+      description: 키 배치, 화면, 설정값, 하지 않을 것 등
+  - type: dropdown
+    id: requests
+    attributes:
+      label: x.com 요청이 늘어나나요?
+      description: 늘어나면 x-requests 라벨을 붙이고 잠김 위험을 검토한다. 쓰기 동작(좋아요·팔로우 등)은 하지 않는다 (#13)
+      options:
+        - 아니요 (로컬에서만 동작)
+        - 예 (페이지 이동·스크롤·클릭이 추가됨)
+        - 모르겠음
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: 완료 조건
+      value: |
+        - [ ] 
+        - [ ] 테스트
+        - [ ] README

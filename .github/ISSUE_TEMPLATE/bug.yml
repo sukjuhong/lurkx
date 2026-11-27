@@ -1,0 +1,28 @@
+name: 버그
+description: 잘못 동작하는 것
+labels: ["type:bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ⚠️ 공개 레포입니다. `.dump/` 파일, 타임라인이 보이는 스크린샷, 계정·쿠키 정보는 **올리지 마세요**. 필요하면 트윗 내용을 가린 화면만 올립니다.
+  - type: textarea
+    id: what
+    attributes:
+      label: 무슨 일이 있었나
+      description: 기대한 동작과 실제 동작
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 재현 방법
+      placeholder: |
+        1. npm run tl
+        2. j 로 ... 선택 후 Enter
+        3. ...
+  - type: input
+    id: env
+    attributes:
+      label: 환경
+      placeholder: "터미널(Orca/iTerm/Ghostty), 실행 옵션(--show, --dump 등), 커밋"
