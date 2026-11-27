@@ -6,11 +6,14 @@ type Json = any; // 비공식 응답이라 타입을 강제하지 않는다
 
 const TWITTER_EPOCH_MS = 1288834974657n;
 
-/** 홈(추천·팔로잉)과 트윗 상세(TweetDetail) 응답의 instructions 위치 */
+/** 홈(추천·팔로잉), 트윗 상세(TweetDetail), 프로필 글 목록(UserTweets) 응답의 instructions 위치 */
 function instructionsOf(body: Json): Json[] {
   return (
     body?.data?.home?.home_timeline_urt?.instructions ??
     body?.data?.threaded_conversation_with_injections_v2?.instructions ??
+    // 프로필 글 목록(UserTweets): 응답마다 timeline_v2 / timeline 둘 중 하나를 쓴다
+    body?.data?.user?.result?.timeline_v2?.timeline?.instructions ??
+    body?.data?.user?.result?.timeline?.timeline?.instructions ??
     []
   );
 }

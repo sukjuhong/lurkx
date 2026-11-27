@@ -10,6 +10,7 @@ import { fakeLogLine, randInt } from './boss.ts';
 import type { HomeTab, Watcher } from './browser.ts';
 import { dumpPayload } from './feed.ts';
 import { clearImages, detectImageProtocol, encodeImage, fetchImage, fitCells, imageUrl, kittyPlace, kittyTransmit } from './image.ts';
+import { helpView, type HelpSection } from './help.ts';
 import { parseKeys } from './keys.ts';
 import { findMatch, highlight, matchPosition } from './search.ts';
 import { parseConversation, parseTimeline } from './parse.ts';
@@ -48,7 +49,7 @@ export function idleSeconds(env: NodeJS.ProcessEnv = process.env): number {
   return Number.isFinite(n) && n >= 0 ? n : DEFAULT_IDLE_SECONDS;
 }
 
-type Mode = 'feed' | 'detail' | 'photo';
+type Mode = 'feed' | 'detail' | 'photo' | 'help';
 type Replies = Tweet[] | 'loading' | 'failed';
 interface Detail {
   tweet: Tweet;
@@ -86,6 +87,9 @@ export class Tui {
   private detailStack: DetailFrame[] = [];
   private photos: Media[] = [];
   private photoIndex = 0;
+  /** ? 도움말: 닫으면 돌아갈 화면과 스크롤 위치 */
+  private helpReturn: Exclude<Mode, 'help'> = 'feed';
+  private helpScroll = 0;
   private imageProtocol = detectImageProtocol();
   /** 상세 화면 썸네일. 상세를 열 때마다 꺼진 상태로 시작하고, p 를 눌렀을 때만 그린다 */
   private thumbs = false;
@@ -102,8 +106,15 @@ export class Tui {
   private loadingSince = new Date();
   private spinnerTimer: NodeJS.Timeout | undefined;
   private started = false;
-  /** / 입력 중인 검색어 (null 이면 입력 중 아님) */
-  private searchInput: string | null = null;
+  /** 상태 표시줄 입력줄: / 검색어 또는 @ 아이디 (null 이면 입력 중 아님) */
+  private input: { kind: '/' | '@'; text: string } | null = null;
+  /** 지금 보고 있는 사람의 아이디 (null 이면 홈 목록). 사람별 목록은 실행 중 기억한다 */
+  private viewProfile: string | null = null;
+  private profiles = new Map<string, Timeline>();
+  /** 첫 페이지를 받은 사람 */
+  private profileLoaded = new Set<string>();
+  /** 숨은 Chrome 의 프로필 탭에 지금 열려 있는 사람 */
+  private pageProfile: string | null = null;
   /** 마지막으로 실행한 검색어. 목록에서 일치 부분을 밑줄로 표시하고 n/N 에 쓴다 */
   private query = '';
   private idleMs = idleSeconds() * 1000;
@@ -126,6 +137,21 @@ export class Tui {
     const added = this.timelines[tab].add(parseTimeline(payload.body));
     if (added > 0) this.render();
     return added;
+  }
+
+  /** 프로필 글 목록 응답 (watch() 가 부른다) */
+  profile(screenName: string, body: unknown): number {
+    if (this.options.dump) dumpPayload({ capturedAt: Date.now(), operation: 'UserTweets', body });
+    const added = this.profileTimeline(screenName).add(parseTimeline(body));
+    if (added > 0) this.render();
+    return added;
+  }
+
+  private profileTimeline(screenName: string): Timeline {
+    const key = screenName.toLowerCase();
+    let tl = this.profiles.get(key);
+    if (!tl) this.profiles.set(key, (tl = new Timeline()));
+    return tl;
   }
 
   system(message: string, level: string = 'INFO '): void {
@@ -218,25 +244,75 @@ export class Tui {
   }
 
   private get timeline(): Timeline {
+    if (this.viewProfile) return this.profileTimeline(this.viewProfile);
     return this.timelines[this.tab ?? 'for-you'];
+  }
+
+  // ── 특정 사람의 글 (#7) ──────────────────────────────────────────
+
+  /** @아이디 또는 상세의 u: 그 사람의 글 목록을 연다. 한 번 받은 사람은 요청 없이 바로 보여준다 */
+  private openProfile(raw: string): void {
+    const name = raw.trim().replace(/^@/, '');
+    if (!/^[A-Za-z0-9_]{1,15}$/.test(name)) return this.system(`invalid id: ${raw}`, 'WARN ');
+    const key = name.toLowerCase();
+    this.viewProfile = name;
+    this.mode = 'feed';
+    this.detailStack = [];
+    this.loadingSince = new Date();
+    this.profileTimeline(name);
+    if (!this.profileLoaded.has(key)) {
+      this.enqueue(`profile:${key}`, async (w) => {
+        this.system(`opening @${name}`);
+        const n = await w.profile(name);
+        this.pageProfile = key;
+        if (n === 0) return this.system(`no tweets from @${name} (protected or not found?)`, 'WARN ');
+        this.profileLoaded.add(key);
+        this.system(`@${name}`);
+      });
+    } else {
+      this.system(`@${name}`);
+    }
+    this.render();
+  }
+
+  /** 프로필 탭이 다른 사람을 보고 있으면 먼저 그 사람으로 다시 연다 */
+  private async ensureProfilePage(w: Watcher, name: string): Promise<void> {
+    const key = name.toLowerCase();
+    if (this.pageProfile === key) return;
+    await w.profile(name);
+    this.pageProfile = key;
   }
 
   private loadMore(): void {
     const tl = this.timeline;
+    const name = this.viewProfile;
     this.enqueue('more', async (w) => {
       const before = tl.tweets.length;
       const start = Date.now();
       this.system('fetching next page');
-      const { pages } = await w.more();
+      let pages: number;
+      if (name) {
+        await this.ensureProfilePage(w, name);
+        ({ pages } = await w.moreProfile());
+      } else {
+        ({ pages } = await w.more());
+      }
       const took = ((Date.now() - start) / 1000).toFixed(1);
       this.system(pages === 0 ? `no next page received in ${took}s` : `loaded ${tl.tweets.length - before} more tweets in ${took}s`);
     });
   }
 
   private refresh(): void {
+    const name = this.viewProfile;
     this.enqueue('refresh', async (w) => {
       this.system('refreshing');
-      await w.refresh();
+      if (name) {
+        // 프로필은 다시 열면 최신 글을 받는다
+        await w.profile(name);
+        this.pageProfile = name.toLowerCase();
+      } else {
+        await w.refresh();
+      }
       this.system('refreshed');
     });
   }
@@ -386,13 +462,15 @@ export class Tui {
     // 키·마우스 입력은 모두 활동으로 본다
     this.resetIdle();
     if (key === 'ctrl-c') return this.options.onQuit();
-    // 보스 키는 어느 화면에서든 같은 키로 동작해야 한다
-    if (key === 'b' || key === 'esc') return this.toggleBoss();
+    // 보스 키는 어느 화면에서든 같은 키로 동작해야 한다. 다만 입력줄(/ @)에서는 b 가 글자이므로 Esc 만
+    if (key === 'esc' || (key === 'b' && (this.input === null || this.boss))) return this.toggleBoss();
     // 가짜 화면에서는 다른 키를 모두 무시한다 (옆에서 보는 사람 앞에서 실수로 트윗이 나오지 않게)
     if (this.boss) return;
-    if (this.searchInput !== null) return this.onSearchInputKey(key);
+    if (this.input !== null) return this.onInputKey(key);
+    if (key === '?' && this.mode !== 'help') return this.openHelp();
     if (this.mode === 'feed') this.onFeedKey(key);
     else if (this.mode === 'detail') this.onDetailKey(key);
+    else if (this.mode === 'help') this.onHelpKey(key);
     else this.onPhotoKey(key);
   }
 
@@ -415,11 +493,22 @@ export class Tui {
       case 'o': if (tl.current) this.openInBrowser(tweetUrl(tl.current)); return;
       case 'm': this.loadMore(); return;
       case 'r': this.refresh(); return;
-      case 'f': this.switchTab(); return;
-      case '/': this.searchInput = ''; break;
+      case 'f':
+        if (this.viewProfile) return this.system('q: back to home timeline first');
+        this.switchTab();
+        return;
+      case '/': this.input = { kind: '/', text: '' }; break;
+      case '@': this.input = { kind: '@', text: '' }; break;
       case 'n': return this.searchNext(1);
       case 'N': return this.searchNext(-1);
-      case 'q': return this.options.onQuit();
+      case 'q':
+        // 사람의 글을 보고 있으면 홈 목록으로, 아니면 종료
+        if (this.viewProfile) {
+          this.viewProfile = null;
+          this.system('home timeline');
+          break;
+        }
+        return this.options.onQuit();
       default: return;
     }
     this.render();
@@ -427,27 +516,33 @@ export class Tui {
 
   // ── 검색 (#3) ────────────────────────────────────────────────────
 
-  private onSearchInputKey(key: string): void {
-    const input = this.searchInput ?? '';
+  /** 상태 표시줄 입력줄: / 는 검색, @ 는 그 사람의 글 열기 */
+  private onInputKey(key: string): void {
+    const input = this.input;
+    if (!input) return;
     switch (key) {
       case 'enter':
-        this.searchInput = null;
-        this.query = cleanText(input);
+        this.input = null;
+        if (input.kind === '@') {
+          if (input.text.trim()) this.openProfile(input.text);
+          return;
+        }
+        this.query = cleanText(input.text);
         if (!this.query) this.system('search cleared');
         else this.searchNext(1, true);
         break;
       case 'backspace':
         // 빈 상태에서 지우면 취소
-        if (input === '') this.searchInput = null;
-        else this.searchInput = Array.from(input).slice(0, -1).join('');
+        if (input.text === '') this.input = null;
+        else input.text = Array.from(input.text).slice(0, -1).join('');
         break;
       case 'ctrl-g': case 'ctrl-u':
-        this.searchInput = null;
+        this.input = null;
         break;
-      case 'space': this.searchInput = input + ' '; break;
+      case 'space': input.text += ' '; break;
       default:
         // 글자 하나(한글 등 조합이 끝난 글자 포함)만 받는다. 방향키 등 이름 있는 키는 무시
-        if (Array.from(key).length === 1 && key >= ' ') this.searchInput = input + key;
+        if (Array.from(key).length === 1 && key >= ' ') input.text += key;
         else return;
     }
     this.render();
@@ -481,6 +576,7 @@ export class Tui {
       case ']': case 'tab': this.selectBlock(1); break;
       case '[': case 'shift-tab': this.selectBlock(-1); break;
       case 'enter': case 'l': case 'right': return this.enterSelected();
+      case 'u': if (this.detail) this.openProfile(this.detail.tweet.author.screenName); return;
       case 'o': {
         // 답글을 골라 두었으면 그 트윗을, 아니면 지금 트윗을 연다
         const picked = this.selectableBlocks()[this.detailSelected ?? -1]?.tweet;
@@ -492,6 +588,54 @@ export class Tui {
       default: return;
     }
     this.render();
+  }
+
+  // ── 도움말 (#14) ────────────────────────────────────────────────
+
+  /** 지금 화면의 키 설명이 위에 오도록 연다 */
+  private openHelp(): void {
+    if (this.mode === 'help') return;
+    this.helpReturn = this.mode;
+    const section: HelpSection = this.mode === 'feed' ? (this.viewProfile ? 'profile' : 'feed') : this.mode;
+    const at = helpView(this.cols).sections[section] ?? 0;
+    this.helpScroll = section === 'feed' ? 0 : Math.max(0, at - 1);
+    this.mode = 'help';
+    this.render(true);
+  }
+
+  private onHelpKey(key: string): void {
+    const page = Math.max(1, Math.floor(this.listHeight / 2));
+    switch (key) {
+      case 'j': case 'down': this.helpScroll++; break;
+      case 'k': case 'up': this.helpScroll--; break;
+      case 'wheeldown': this.helpScroll += WHEEL_LINES; break;
+      case 'wheelup': this.helpScroll -= WHEEL_LINES; break;
+      case 'ctrl-d': case 'pagedown': case 'space': this.helpScroll += page; break;
+      case 'ctrl-u': case 'pageup': this.helpScroll -= page; break;
+      case 'g': case 'home': this.helpScroll = 0; break;
+      case 'G': case 'end': this.helpScroll = Number.MAX_SAFE_INTEGER; break;
+      case 'q': case '?': case 'h': case 'backspace':
+        this.mode = this.helpReturn;
+        // 사진 화면은 이미지를 다시 그려야 하므로 지우고 새로
+        return this.render(true);
+      default: return;
+    }
+    this.render();
+  }
+
+  private paintHelp(): void {
+    const width = this.cols;
+    const { lines: all, sections } = helpView(width);
+    const height = this.listHeight;
+    this.helpScroll = Math.max(0, Math.min(this.helpScroll, all.length - height));
+    const titles = new Set(Object.values(sections));
+    const lines = all.slice(this.helpScroll, this.helpScroll + height).map((l, i) => {
+      const t = truncateWidth(l, width);
+      // man 페이지처럼 섹션 제목(NAME, KEYS, LIST …)은 굵게
+      return titles.has(this.helpScroll + i) || /^[A-Z]/.test(t) ? bold(t) : t;
+    });
+    const end = Math.min(all.length, this.helpScroll + height);
+    this.paint(lines, this.statusLine(` Manual page feed-worker(1) line ${end}/${all.length}`, 'j/k q:close '));
   }
 
   private onPhotoKey(key: string): void {
@@ -562,6 +706,7 @@ export class Tui {
       if (this.boss) return this.paint(this.bossLines.slice(-this.rows).map((l) => truncateWidth(l, this.cols)), null);
       if (this.mode === 'photo') return this.paintPhoto();
       if (this.mode === 'detail') return this.paintDetail();
+      if (this.mode === 'help') return this.paintHelp();
       this.paintFeed();
     });
   }
@@ -619,17 +764,23 @@ export class Tui {
     const lines: string[] = [];
     for (let i = tl.top; i < tl.tweets.length && lines.length < height; i++) lines.push(...this.tweetLines(tl.tweets[i]!, i === tl.selected));
     if (tl.tweets.length === 0) {
-      const what = this.tab ? `loading ${TAB_LABEL[this.tab]}…` : 'waiting for timeline…';
+      const what = this.viewProfile
+        ? `loading @${this.viewProfile}…`
+        : this.tab ? `loading ${TAB_LABEL[this.tab]}…` : 'waiting for timeline…';
       lines.push(dim(`${formatTimestamp(this.loadingSince)} INFO  [bootstrap] ${what}`));
     }
 
-    const tab = this.tab ? TAB_LABEL[this.tab] : '…';
+    const tab = this.viewProfile ? `@${this.viewProfile}` : this.tab ? TAB_LABEL[this.tab] : '…';
     const pos = tl.tweets.length ? `${tl.selected + 1}/${tl.tweets.length}` : '0/0';
     // 검색어 입력 중에는 상태 표시줄이 입력줄이 된다 (less 처럼)
     const status =
-      this.searchInput !== null
-        ? `/${this.searchInput}${reverse(' ')}` + dim('  enter: search  backspace on empty: cancel')
-        : this.statusLine(` feed-worker.log [${tab}] ${pos} — ${this.busyMark}${this.status}`, 'j/k enter / n f r m o b q ');
+      this.input !== null
+        ? `${this.input.kind}${this.input.text}${reverse(' ')}` +
+          dim(`  enter: ${this.input.kind === '@' ? 'open' : 'search'}  backspace on empty: cancel`)
+        : this.statusLine(
+            ` feed-worker.log [${tab}] ${pos} — ${this.busyMark}${this.status}`,
+            this.viewProfile ? 'j/k enter q:home ?:help ' : 'j/k enter f:tab ?:help ',
+          );
     this.paint(lines.slice(0, height), status);
   }
 
@@ -668,8 +819,8 @@ export class Tui {
     });
     const media = [...d.tweet.media, ...(d.tweet.quoted?.media ?? [])];
     const end = Math.min(all.length, this.detailScroll + height);
-    const photos = media.length ? `p:${this.thumbs ? 'hide' : 'show'} photos P:full ` : '';
-    const hints = `j/k ]/[ enter ${photos}o q:back b `;
+    const photos = media.length ? `p:${this.thumbs ? 'hide' : 'show'} photos ` : '';
+    const hints = `j/k ]/[ ${photos}q:back ?:help `;
     const depth = this.detailStack.length > 0 ? ` depth=${this.detailStack.length + 1}` : '';
     this.paint(lines, this.statusLine(` event ${d.tweet.id}${depth} ${end}/${all.length} — ${this.busyMark}${this.status}`, hints));
     if (thumbs.length === 0) return;
@@ -710,7 +861,7 @@ export class Tui {
     const m = this.photos[this.photoIndex];
     if (!m) return;
     const label = `${m.type} ${this.photoIndex + 1}/${this.photos.length}${m.type !== 'photo' ? ' (thumbnail, o: play in browser)' : ''}`;
-    const status = this.statusLine(` attachment ${label}`, 'h/l o q:back b ');
+    const status = this.statusLine(` attachment ${label}`, 'h/l q:back ?:help ');
     if (this.imageProtocol === 'none') {
       return this.paint(
         [`this terminal can't draw images (TL_IMAGE=iterm|kitty to force)`, '', m.link, '', 'press o to open in the browser'],

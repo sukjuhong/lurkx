@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { HELP, helpView } from './help.ts';
 import { fitCells, imageUrl } from './image.ts';
+import { displayWidth } from './width.ts';
 import { parseKeys } from './keys.ts';
 import { findMatch, highlight, matches, matchPosition } from './search.ts';
 import { idleSeconds } from './tui.ts';
@@ -84,4 +86,14 @@ test('자리 비움 시간 설정: 기본 60초, 0 이면 끔, 잘못된 값은 
   assert.equal(idleSeconds({ TL_IDLE_SECONDS: '30' }), 30);
   assert.equal(idleSeconds({ TL_IDLE_SECONDS: 'abc' }), 60);
   assert.equal(idleSeconds({ TL_IDLE_SECONDS: '-5' }), 60);
+});
+
+test('도움말: man 페이지 모양, 모든 섹션, 터미널 폭 안에 들어감', () => {
+  for (const width of [60, 100]) {
+    const { lines, sections } = helpView(width);
+    assert.match(lines[0]!, /^FEED-WORKER\(1\) +General Commands Manual +FEED-WORKER\(1\)$/);
+    assert.deepEqual(Object.keys(sections).sort(), HELP.map((s) => s.id).sort());
+    for (const s of HELP) assert.ok(lines[sections[s.id]!]!.includes(s.title));
+    assert.ok(lines.every((l) => displayWidth(l) <= width), lines.find((l) => displayWidth(l) > width));
+  }
 });

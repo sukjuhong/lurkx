@@ -127,6 +127,21 @@ test('트윗 상세: 상위 트윗 / 이 트윗 / 답글만, 관련 트윗 추�
   assert.deepEqual(parseConversation(detail, 'missing').focal, null);
 });
 
+test('프로필 글 목록(UserTweets): timeline_v2 / timeline 두 모양, 고정 트윗(TimelinePinEntry)', () => {
+  const instructions = [
+    { type: 'TimelinePinEntry', entry: entry('tweet-1', tweet('1', 'me', 'pinned')) },
+    { type: 'TimelineAddEntries', entries: [
+      entry('tweet-2', tweet('2', 'me', 'two')),
+      { entryId: 'who-to-follow-1', content: { items: [{ item: { itemContent: { user_results: {} } } }] } },
+      { entryId: 'cursor-bottom-1', content: { value: 'x' } },
+    ] },
+  ];
+  for (const key of ['timeline_v2', 'timeline']) {
+    const body = { data: { user: { result: { [key]: { timeline: { instructions } } } } } };
+    assert.deepEqual(parseTimeline(body).map((t) => t.text), ['pinned', 'two'], key);
+  }
+});
+
 test('모르는 모양은 throw 없이 빈 배열', () => {
   assert.deepEqual(parseTimeline(null), []);
   assert.deepEqual(parseTimeline({ data: {} }), []);

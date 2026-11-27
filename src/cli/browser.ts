@@ -24,6 +24,8 @@ interface Opened {
   page: Page;
   /** 트윗 상세(답글)를 여는 탭. 홈 탭의 스크롤 위치를 잃지 않으려고 따로 둔다 */
   detailPage: Page;
+  /** 특정 사람의 글(프로필)을 여는 탭. 상세를 열어도 프로필 스크롤 위치를 잃지 않게 따로 둔다 */
+  profilePage: Page;
 }
 
 async function open(minimized: boolean): Promise<Opened> {
@@ -36,16 +38,17 @@ async function open(minimized: boolean): Promise<Opened> {
     ignoreDefaultArgs: ['--use-mock-keychain'],
   });
   const page = context.pages()[0] ?? (await context.newPage());
-  // 탭을 새로 열면 최소화가 풀리므로, 상세용 탭도 최소화하기 전에 미리 연다
+  // 탭을 새로 열면 최소화가 풀리므로, 상세용·프로필용 탭도 최소화하기 전에 미리 연다
   // (같은 창의 뒤쪽 탭이 되어도 Playwright 가 포커스를 흉내 내서 홈 탭은 계속 visible 로 동작한다)
   const detailPage = await context.newPage();
+  const profilePage = await context.newPage();
   if (minimized) {
     const cdp = await context.newCDPSession(page);
     const { windowId } = await cdp.send('Browser.getWindowForTarget');
     await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } });
     await cdp.detach();
   }
-  return { context, page, detailPage };
+  return { context, page, detailPage, profilePage };
 }
 
 const isLoginUrl = (url: string) => /\/(login|i\/flow\/login)\b/.test(url) || url === 'https://x.com/';
@@ -98,13 +101,42 @@ export interface Watcher {
   switchTab(tab: HomeTab): Promise<number>;
   /** 트윗 페이지를 상세용 탭에서 열고 TweetDetail 응답(본문 + 답글)을 돌려준다 */
   detail(t: Pick<Tweet, 'id' | 'author'>): Promise<unknown>;
+  /** 프로필용 탭에서 x.com/<아이디> 를 연다. 받은 글 목록 응답은 sink.profile 로 넘긴다. 받은 응답 수를 돌려준다 */
+  profile(screenName: string): Promise<number>;
+  /** 프로필용 탭을 스크롤해서 그 사람의 이전 글을 더 불러온다 */
+  moreProfile(): Promise<MoreResult>;
   close(): Promise<void>;
 }
 
-export async function watch(feed: Pick<Feed, 'ingest' | 'system'>, options: { show: boolean }): Promise<Watcher> {
-  const { context, page, detailPage } = await open(!options.show);
+// 프로필의 글 목록 응답 (게시물 탭). 답글 탭은 UserTweetsAndReplies
+const PROFILE_OPERATIONS = new Set(['UserTweets', 'UserTweetsAndReplies']);
+const PROFILE_TIMEOUT_MS = 15_000;
+
+export interface Sink extends Pick<Feed, 'ingest' | 'system'> {
+  /** 프로필 글 목록 응답. 새로 추가된 트윗 수를 돌려준다 */
+  profile?(screenName: string, body: unknown): number;
+}
+
+export async function watch(feed: Sink, options: { show: boolean }): Promise<Watcher> {
+  const { context, page, detailPage, profilePage } = await open(!options.show);
   let pages = 0;
   let tweets = 0;
+  // 프로필 탭: 지금 열려 있는 아이디와 받은 응답 수
+  let profileName = '';
+  let profilePages = 0;
+  let profileTweets = 0;
+
+  profilePage.on('response', async (res) => {
+    const op = operationName(res.url());
+    if (!op || !PROFILE_OPERATIONS.has(op) || !res.ok() || !profileName) return;
+    try {
+      const body = await res.json();
+      profilePages++;
+      profileTweets += feed.profile?.(profileName, body) ?? 0;
+    } catch (e) {
+      feed.system(`response skipped: ${(e as Error).message}`, 'WARN ');
+    }
+  });
 
   page.on('response', async (res) => {
     const operation = matchOperation(res.url());
@@ -130,6 +162,9 @@ export async function watch(feed: Pick<Feed, 'ingest' | 'system'>, options: { sh
   /** 응답이 하나라도 올 때까지 기다린다 */
   const waitForPage = async (since: number, ms: number) => {
     for (let waited = 0; pages === since && waited < ms; waited += 250) await page.waitForTimeout(250);
+  };
+  const waitForProfile = async (since: number, ms: number) => {
+    for (let waited = 0; profilePages === since && waited < ms; waited += 250) await profilePage.waitForTimeout(250);
   };
 
   return {
@@ -167,6 +202,24 @@ export async function watch(feed: Pick<Feed, 'ingest' | 'system'>, options: { sh
         detailPage.goto(tweetUrl(t), { waitUntil: 'domcontentloaded' }),
       ]);
       return res.json();
+    },
+    profile: async (screenName) => {
+      profileName = screenName;
+      const start = profilePages;
+      // 사람이 프로필을 여는 것과 같은 페이지 이동. 페이지가 글 목록을 스스로 요청한다
+      await profilePage.goto(`https://x.com/${encodeURIComponent(screenName)}`, { waitUntil: 'domcontentloaded' });
+      await profilePage.mouse.move(VIEWPORT.width / 2, VIEWPORT.height / 2);
+      await waitForProfile(start, PROFILE_TIMEOUT_MS);
+      return profilePages - start;
+    },
+    moreProfile: async () => {
+      const start = { pages: profilePages, tweets: profileTweets };
+      for (let i = 0; i < MAX_WHEEL_STEPS && profilePages === start.pages; i++) {
+        await profilePage.mouse.wheel(0, WHEEL_STEP_PX);
+        await profilePage.waitForTimeout(WHEEL_STEP_INTERVAL_MS);
+      }
+      await waitForProfile(start.pages, RESPONSE_WAIT_MS);
+      return { pages: profilePages - start.pages, tweets: profileTweets - start.tweets };
     },
     close: () => context.close(),
   };
