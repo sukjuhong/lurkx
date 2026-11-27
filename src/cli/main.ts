@@ -23,6 +23,7 @@ const MIN_ACTION_INTERVAL_MS = 1500;
 function bindKeys(w: Watcher): void {
   if (!process.stdin.isTTY) return;
   let last = 0;
+  let busy = false; // m 은 응답을 기다리느라 몇 초 걸릴 수 있다. 그동안 다시 눌러도 겹쳐 실행하지 않는다
   process.stdin.setRawMode(true);
   process.stdin.resume();
   process.stdin.on('data', (buf: Buffer) => {
@@ -36,8 +37,17 @@ function bindKeys(w: Watcher): void {
     const now = Date.now();
     if (now - last < MIN_ACTION_INTERVAL_MS) return;
     if (key === 'm' || key === ' ' || key === 'j') {
+      if (busy) return;
       last = now;
-      w.more().catch((e: Error) => feed.system(e.message, 'WARN '));
+      busy = true;
+      feed.system('fetching next page');
+      w.more()
+        .then(({ pages, tweets }) => {
+          const took = ((Date.now() - now) / 1000).toFixed(1);
+          feed.system(pages === 0 ? `no next page received in ${took}s` : `loaded ${tweets} more tweets in ${took}s`);
+        })
+        .catch((e: Error) => feed.system(e.message, 'WARN '))
+        .finally(() => (busy = false));
     } else if (key === 'r') {
       last = now;
       w.refresh().catch((e: Error) => feed.system(e.message, 'WARN '));

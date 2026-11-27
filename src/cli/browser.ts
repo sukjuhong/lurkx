@@ -59,20 +59,37 @@ export async function login(feed: Feed): Promise<void> {
   feed.system(`session saved to ${PROFILE_DIR}`);
 }
 
+export interface MoreResult {
+  /** 받은 타임라인 응답 수 (0 이면 다음 페이지 요청이 나가지 않았거나 응답이 오지 않음) */
+  pages: number;
+  /** 새로 출력된 트윗 수 (중복 제외) */
+  tweets: number;
+}
+
+// m 한 번: 휠을 조금씩 굴리다가 다음 페이지 응답이 오면 멈춘다. 사람이 몇 번 굴리는 정도의 양
+const WHEEL_STEP_PX = 2500;
+const WHEEL_STEP_INTERVAL_MS = 200;
+const MAX_WHEEL_STEPS = 8;
+const RESPONSE_WAIT_MS = 3000;
+
 export interface Watcher {
-  more(): Promise<void>;
+  more(): Promise<MoreResult>;
   refresh(): Promise<void>;
   close(): Promise<void>;
 }
 
 export async function watch(feed: Feed, options: { show: boolean }): Promise<Watcher> {
   const { context, page } = await open(!options.show);
+  let pages = 0;
+  let tweets = 0;
 
   page.on('response', async (res) => {
     const operation = matchOperation(res.url());
     if (!operation || !res.ok()) return;
     try {
-      feed.ingest({ operation, url: res.url(), capturedAt: Date.now(), body: await res.json() });
+      const body = await res.json();
+      pages++;
+      tweets += feed.ingest({ operation, url: res.url(), capturedAt: Date.now(), body });
     } catch (e) {
       feed.system(`response skipped: ${(e as Error).message}`, 'WARN ');
     }
@@ -87,7 +104,17 @@ export async function watch(feed: Feed, options: { show: boolean }): Promise<Wat
   await page.mouse.move(VIEWPORT.width / 2, VIEWPORT.height / 2);
 
   return {
-    more: () => page.mouse.wheel(0, 2500), // 사람이 휠을 굴리는 것과 같은 입력 → 페이지가 다음 페이지를 요청
+    // 사람이 휠을 굴리는 것과 같은 입력 → 바닥에 닿으면 페이지가 스스로 다음 페이지를 요청한다
+    more: async () => {
+      const start = { pages, tweets };
+      for (let i = 0; i < MAX_WHEEL_STEPS && pages === start.pages; i++) {
+        await page.mouse.wheel(0, WHEEL_STEP_PX);
+        await page.waitForTimeout(WHEEL_STEP_INTERVAL_MS);
+      }
+      // 요청이 나간 뒤 응답이 늦게 올 수 있으니 잠깐 더 기다린다
+      for (let waited = 0; pages === start.pages && waited < RESPONSE_WAIT_MS; waited += 250) await page.waitForTimeout(250);
+      return { pages: pages - start.pages, tweets: tweets - start.tweets };
+    },
     refresh: async () => {
       await page.reload({ waitUntil: 'domcontentloaded' });
       await page.mouse.move(VIEWPORT.width / 2, VIEWPORT.height / 2);

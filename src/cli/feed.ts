@@ -6,7 +6,8 @@ import { parseTimeline } from './parse.ts';
 import { renderSystem, renderTweet } from './render.ts';
 
 export interface Feed {
-  ingest(payload: CapturePayload): void;
+  /** 새로 출력한 트윗 수를 돌려준다 */
+  ingest(payload: CapturePayload): number;
   system(message: string, level?: 'INFO ' | 'WARN ' | 'ERROR'): void;
 }
 
@@ -33,6 +34,7 @@ export function createFeed(options: { dump: boolean; oneline: boolean }, screen:
         .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime()); // 로그처럼 오래된 것 → 최신
       const opts = renderOptions();
       for (const t of fresh) screen.print(renderTweet(t, opts));
+      return fresh.length;
     },
     system(message, level = 'INFO ') {
       screen.print(renderSystem(message, { style }, level));
