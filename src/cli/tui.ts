@@ -12,7 +12,7 @@ import type { HomeTab, Watcher } from './browser.ts';
 import { dumpPayload } from './feed.ts';
 import { clearImages, detectImageProtocol, encodeImage, fetchImage, fitCells, imageUrl, kittyPlace, kittyTransmit } from './image.ts';
 import { helpView, type HelpSection } from './help.ts';
-import { parseKeys } from './keys.ts';
+import { hintKeyAt, parseClick, parseKeys } from './keys.ts';
 import { findMatch, highlight, matchPosition } from './search.ts';
 import { parseConversation, parseTimeline } from './parse.ts';
 import { cleanText, detailLines, detailView, formatTimestamp, parseThumbMark, tweetBlock } from './render.ts';
@@ -41,6 +41,8 @@ const HALF_PAGE_TWEETS = 5;
 const SPINNER = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
 const SPINNER_INTERVAL_MS = 100;
 const WHEEL_LINES = 3;
+// 상태 표시줄 왼쪽 끝의 뒤로 안내. 트랙패드에는 뒤로 버튼이 없어서 마우스로 돌아갈 곳을 눈에 보이게 둔다
+const BACK_HINT = ' ‹ back ';
 // 상세 화면 썸네일: 원본 비율대로 최대 24x8 칸(칸은 세로가 가로의 2배) 안에 그린다
 const THUMB_MAX_COLS = 24;
 const THUMB_ROWS = 8;
@@ -131,6 +133,11 @@ export class Tui {
   private pageProfile: string | null = null;
   /** 마지막으로 실행한 검색어. 목록에서 일치 부분을 밑줄로 표시하고 n/N 에 쓴다 */
   private query = '';
+  /** 마우스 클릭용: 목록 화면의 줄(0부터)마다 그려진 트윗 위치, 상태 표시줄 오른쪽 안내와 시작 칸 */
+  private rowTweet: number[] = [];
+  private hints = { start: 0, text: '' };
+  /** 상태 표시줄 왼쪽 ‹ back 의 폭 (0 이면 없음) */
+  private backWidth = 0;
   private idleMs = idleSeconds() * 1000;
   private idleTimer: NodeJS.Timeout | undefined;
 
@@ -497,6 +504,10 @@ export class Tui {
     if (key === 'esc' || (key === 'b' && (this.input === null || this.boss))) return this.toggleBoss();
     // 가짜 화면에서는 다른 키를 모두 무시한다 (옆에서 보는 사람 앞에서 실수로 트윗이 나오지 않게)
     if (this.boss) return;
+    const click = parseClick(key);
+    if (click) return this.onClick(click.x, click.y);
+    if (key === 'mouseback') return this.onMouseBack();
+    if (key === 'mouse') return;
     if (this.input !== null) return this.onInputKey(key);
     if (this.mode === 'welcome') return this.onWelcomeKey(key);
     if (key === '?' && this.mode !== 'help') return this.openHelp();
@@ -504,6 +515,50 @@ export class Tui {
     else if (this.mode === 'detail') this.onDetailKey(key);
     else if (this.mode === 'help') this.onHelpKey(key);
     else this.onPhotoKey(key);
+  }
+
+  // ── 마우스 (#17) ─────────────────────────────────────────────────
+
+  /**
+   * 왼쪽 클릭. 안 고른 트윗을 누르면 고르고, 고른 트윗을 다시 누르면 연다 (그래서 더블클릭 = 고르고 열기).
+   * 상태 표시줄의 `q:back`·`?:help` 같은 안내를 누르면 그 키를 누른 것과 같다. x, y 는 1부터
+   */
+  private onClick(x: number, y: number): void {
+    // 입력줄(/ @)을 쓰는 중에는 무시한다
+    if (this.input !== null) return;
+    if (y === this.rows) {
+      if (x - 1 < this.backWidth) return this.onKey('q');
+      const key = hintKeyAt(this.hints.text, x - 1 - this.hints.start);
+      if (key) this.onKey(key);
+      return;
+    }
+    const row = y - 1;
+    if (this.mode === 'feed') {
+      const tl = this.timeline;
+      const index = this.rowTweet[row];
+      if (index === undefined || !tl.tweets[index]) return;
+      if (index === tl.selected) return this.openDetail(tl.tweets[index]!);
+      tl.selected = index;
+      return this.render();
+    }
+    if (this.mode === 'detail') {
+      const line = this.detailScroll + row;
+      const index = this.selectableBlocks().findIndex((b) => line >= b.line && line < b.end);
+      if (index < 0) return;
+      if (index === this.detailSelected) return this.enterSelected();
+      this.detailSelected = index;
+      return this.render();
+    }
+  }
+
+  /**
+   * 마우스 옆 뒤로 버튼: q 와 같은 "뒤로". 다만 홈 목록에서는 q 가 종료라서 아무것도 하지 않는다
+   * (실수로 눌러 꺼지지 않게). 첫 실행 안내에서도 q 가 종료라 무시한다
+   */
+  private onMouseBack(): void {
+    if (this.input !== null || this.mode === 'welcome') return;
+    if (this.mode === 'feed' && !this.viewProfile) return;
+    this.onKey('q');
   }
 
   private onFeedKey(key: string): void {
@@ -794,10 +849,20 @@ export class Tui {
     this.out.write(`${ESC}H` + body.join('\r\n'));
   }
 
+  /** 뒤로 갈 곳이 있는 화면인지 (홈 목록·첫 실행 안내는 q 가 종료라 없음) */
+  private get canGoBack(): boolean {
+    if (this.mode === 'welcome') return false;
+    return this.mode !== 'feed' || this.viewProfile !== null;
+  }
+
   private statusLine(left: string, right: string): string {
     const width = this.cols;
     const r = displayWidth(right) + 1 < width / 2 ? right : '';
-    const l = padWidth(left, Math.max(0, width - displayWidth(r)));
+    const back = this.canGoBack ? BACK_HINT : '';
+    this.backWidth = displayWidth(back);
+    const l = padWidth(back + (back ? left.trimStart() : left), Math.max(0, width - displayWidth(r)));
+    // 안내를 클릭할 수 있게 위치를 기억한다
+    this.hints = { start: displayWidth(l), text: r };
     return dim(l + r);
   }
 
@@ -830,7 +895,12 @@ export class Tui {
       tl.top++;
     }
     const lines: string[] = [];
-    for (let i = tl.top; i < tl.tweets.length && lines.length < height; i++) lines.push(...this.tweetLines(tl.tweets[i]!, i === tl.selected));
+    this.rowTweet = [];
+    for (let i = tl.top; i < tl.tweets.length && lines.length < height; i++) {
+      const block = this.tweetLines(tl.tweets[i]!, i === tl.selected);
+      lines.push(...block);
+      this.rowTweet.push(...block.map(() => i));
+    }
     if (tl.tweets.length === 0 && this.noticeLines) {
       for (const l of this.noticeLines) lines.push(...wrapLog(`${formatTimestamp(this.noticeSince)} INFO  [bootstrap] ${l}`, this.cols));
     } else if (tl.tweets.length === 0) {

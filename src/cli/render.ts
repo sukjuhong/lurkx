@@ -109,7 +109,8 @@ export function parseThumbMark(line: string): { index: number; row: number } | n
 export interface DetailView {
   lines: string[];
   /** 고를 수 있는 트윗(답글, 그다음 in_reply_to)과 그 헤더 줄 위치. 화면에 나오는 순서 */
-  blocks: { tweet: Tweet; line: number }[];
+  /** 고를 수 있는 답글·상위 트윗. line 은 헤더 줄, end 는 블록이 끝난 다음 줄 */
+  blocks: { tweet: Tweet; line: number; end: number }[];
 }
 
 /** detailView 의 줄만 */
@@ -167,16 +168,18 @@ export function detailView(
   else
     for (const r of replies) {
       const b = tweetBlock(r, width - INDENT.length, 'reply');
-      blocks.push({ tweet: r, line: out.length });
+      const line = out.length;
       out.push(`${INDENT}${b.prefix} ${b.who}${b.meta ? ' ' + b.meta : ''}`, ...[...b.body, ...b.quote].map((l) => INDENT + l));
+      blocks.push({ tweet: r, line, end: out.length });
     }
   // 상위 대화는 본문·답글 흐름과 섞이지 않게 맨 아래에 따로 둔다
   if (parents.length > 0) {
     out.push('', 'in_reply_to:');
     for (const p of parents) {
       const b = tweetBlock(p, width - INDENT.length, 'parent');
-      blocks.push({ tweet: p, line: out.length });
+      const line = out.length;
       out.push(`${INDENT}${b.prefix} ${b.who}${b.meta ? ' ' + b.meta : ''}`, ...[...b.body, ...b.quote].map((l) => INDENT + l));
+      blocks.push({ tweet: p, line, end: out.length });
     }
   }
   return { lines: out, blocks };

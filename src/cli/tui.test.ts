@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { HELP, helpView } from './help.ts';
 import { fitCells, imageUrl } from './image.ts';
 import { displayWidth } from './width.ts';
-import { parseKeys } from './keys.ts';
+import { hintKeyAt, parseClick, parseKeys } from './keys.ts';
 import { findMatch, highlight, matches, matchPosition } from './search.ts';
 import { idleSeconds } from './tui.ts';
 import { Timeline } from './store.ts';
@@ -13,6 +13,28 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync 
 import { migrateDataDir, OldDataDirInUseError } from './paths.ts';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
+test('마우스: 왼쪽 클릭 좌표, 옆 뒤로 버튼은 뒤로, 오른쪽 버튼(터미널 메뉴)·뗌·드래그·가운데 버튼·Shift+클릭은 무시', () => {
+  assert.deepEqual(parseKeys('\x1b[<0;12;5M\x1b[<0;12;5m'), ['click:12:5', 'mouse']);
+  assert.deepEqual(parseKeys('\x1b[<2;1;1M\x1b[<128;1;1M\x1b[<128;1;1m'), ['mouse', 'mouseback', 'mouse']);
+  assert.deepEqual(parseKeys('\x1b[<1;1;1M\x1b[<32;3;3M\x1b[<4;1;1M'), ['mouse', 'mouse', 'mouse']);
+  assert.deepEqual(parseClick('click:12:5'), { x: 12, y: 5 });
+  assert.equal(parseClick('j'), null);
+});
+
+test('상태 표시줄 안내 클릭: 키:설명 은 그 키, j/k 처럼 묶인 것은 누를 수 없음', () => {
+  const hints = 'j/k enter q:back ?:help ';
+  const at = (word: string) => hintKeyAt(hints, hints.indexOf(word) + 1);
+  assert.equal(at('j/k'), null);
+  assert.equal(at('enter'), 'enter');
+  assert.equal(at('q:back'), 'q');
+  assert.equal(at('?:help'), '?');
+  assert.equal(hintKeyAt(hints, hints.length - 1), null); // 끝 공백
+  assert.equal(hintKeyAt('enter:continue q:quit ', 3), 'enter');
+  assert.equal(hintKeyAt('h/l q:back ?:help ', 0), null);
+  assert.equal(hintKeyAt('p:show photos q:back ', 1), 'p');
+  assert.equal(hintKeyAt('p:show photos q:back ', 8), null); // "photos" 는 설명
+});
 
 test('키 나누기: 방향키·Esc·마우스 휠·여러 키 한꺼번에', () => {
   assert.deepEqual(parseKeys('jk'), ['j', 'k']);

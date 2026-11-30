@@ -22,6 +22,7 @@ lurkx opens x.com in a minimized Google Chrome, reads the responses the page rec
 - **Boss key**: `b` / `Esc` switches any screen to a fake log of API requests, SQL and scheduler jobs. It also kicks in after 60 seconds idle
 - **Read-only**: never likes, follows, posts or sends messages
 - **Gentle on x.com**: requests are sent by the real page only when you act, one at a time, at least 1.5 seconds apart
+- **Keyboard or mouse**: vim-like keys, or click to select and double-click to open
 - **Full reading flow**: For you / Following tabs, detail view with replies and threads, someone's profile posts, search in loaded tweets
 - **Images in the terminal**: previews and full-size photos in iTerm2, WezTerm, kitty and Ghostty
 - **Proper text width**: wraps CJK and emoji as two columns and turns decorative Unicode like `𝐁𝐎𝐋𝐃` into plain letters
@@ -157,6 +158,9 @@ Press `?` anywhere for the full list, shown as a man page. The key list lives in
 | Key | Action |
 |---|---|
 | `b` / `Esc` | Boss key: fake server log ↔ back. On the input line (`/`, `@`) only `Esc` works, because `b` is typed as a letter |
+| Click | Select a tweet or reply. Click it again (or double-click) to open it |
+| Click a hint | Hints in the status bar such as `q:back` or `?:help` work as keys. `‹ back` at the bottom left goes back wherever there is somewhere to go back to |
+| Mouse back button | Back, like `q`, if your mouse has one and your terminal passes it on. Does nothing on the home list, so it never quits. Right-click is not used, because most terminals show their own menu |
 | `?` | Help (`q` or `?` to close) |
 | `Ctrl+c` | Quit |
 
@@ -166,7 +170,7 @@ Press `?` anywhere for the full list, shown as a man page. The key list lives in
 - **Search** (`/`) looks at the text, author and quoted tweet of tweets already loaded in the current tab, ignoring case, and underlines matches. It sends no request, so load more with `m` to search further back. Cancel with `Backspace` on an empty line or `Ctrl+g`; clear the underline with `/` then `Enter`.
 - **Someone's posts** (`@id` in the list, or `u` in detail) open in a separate tab of the hidden Chrome, so the home and detail tabs keep their position. Private and nonexistent accounts show only a notice.
 - **Previews** are small (240px). They are drawn once scrolling pauses, and only when fully on screen.
-- **Selecting text**: the mouse wheel is captured, so hold `Shift` (`Option` in iTerm2) while dragging.
+- **Selecting text**: mouse clicks and the wheel are captured, so hold `Shift` (`Option` in iTerm2) while dragging.
 
 ## Configuration
 

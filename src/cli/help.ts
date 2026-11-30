@@ -74,6 +74,9 @@ export const HELP: Section[] = [
     title: 'ANYWHERE',
     keys: [
       ['b / Esc', 'boss key: fake server log ↔ back (on the input line, Esc only)'],
+      ['click', 'select a tweet or reply; click it again (or double-click) to open'],
+      ['click a hint', 'hints in the status bar such as q:back or ?:help work as keys; ‹ back at the bottom left goes back'],
+      ['mouse back button', 'back, like q, if your terminal passes it on. Does nothing on the home list'],
       ['?', 'this help (q or ? to close)'],
       ['Ctrl+c', 'quit'],
     ],

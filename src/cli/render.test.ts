@@ -86,5 +86,12 @@ test('상세 화면에서 고를 수 있는 트윗: 답글 다음 in_reply_to, �
   const view = detailView(tweet, 60, [r1, r2], [parent]);
   assert.deepEqual(view.blocks.map((b) => b.tweet.id), ['3', '4', '0']);
   for (const b of view.blocks) assert.match(view.lines[b.line]!, /INFO {2}\[(reply|parent)\] @alice/);
+  // 블록은 헤더부터 본문 끝까지, 서로 겹치지 않고, 빈 줄을 넘지 않는다 (클릭한 줄 → 트윗)
+  for (const [i, b] of view.blocks.entries()) {
+    assert.ok(b.end > b.line);
+    assert.ok(view.lines.slice(b.line, b.end).every((l) => l.trim() !== ''));
+    const next = view.blocks[i + 1];
+    if (next) assert.ok(b.end <= next.line);
+  }
   assert.deepEqual(detailView(tweet, 60, 'loading').blocks, []);
 });
