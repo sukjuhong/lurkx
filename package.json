@@ -3,7 +3,16 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "x.com 타임라인을 로그처럼 터미널에 보여주는 도구 (Chrome 확장 + 로컬 브리지)",
+  "description": "x.com(트위터) 타임라인을 로그처럼 터미널에 보여주는 읽기 전용 도구 · Twitter/X timeline viewer for the terminal",
+  "keywords": [
+    "twitter",
+    "x-com",
+    "timeline",
+    "terminal",
+    "tui",
+    "cli",
+    "read-only"
+  ],
   "engines": {
     "node": ">=23.6"
   },
