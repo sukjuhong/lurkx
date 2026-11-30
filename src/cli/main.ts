@@ -9,6 +9,7 @@
 import { startBridge } from './bridge.ts';
 import { login, NotLoggedInError, watch, type Sink, type Watcher } from './browser.ts';
 import { createFeed } from './feed.ts';
+import { migrateDataDir } from './paths.ts';
 import { Tui } from './tui.ts';
 
 const args = process.argv.slice(2);
@@ -59,6 +60,7 @@ async function connect(sink: Sink): Promise<Watcher> {
 }
 
 async function main(): Promise<void> {
+  migrateDataDir();
   if (args[0] === 'login') return login(feed);
   if (args.includes('--bridge')) return startBridge(feed);
 

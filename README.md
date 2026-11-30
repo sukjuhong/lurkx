@@ -100,8 +100,9 @@ x.com 에 요청하지 않으므로 아직 불러오지 않은 트윗은 찾지 
 x.com 에 요청이 나가는 동작(더 불러오기·새로고침·탭 전환·상세)은 하나씩, 최소 1.5초 간격으로 실행한다(사람 속도 이상으로 요청하지 않도록).
 마우스 휠을 받기 때문에 화면에서 글자를 드래그해 선택하려면 터미널에 따라 `Shift`(iTerm 은 `Option`)를 누른 채 드래그한다.
 
-- 로그인 세션은 `~/.local/share/tl/chrome-profile` 에 저장된다(`TL_PROFILE_DIR` 로 변경 가능). 평소 쓰는 Chrome 프로필과는 분리되어 있다
-- 첫 실행 안내를 확인한 기록은 `~/.local/share/tl/welcome-seen` 이다. 지우면 안내가 다시 나온다. 폴더는 `TL_DATA_DIR` 로 바꿀 수 있다
+- 로그인 세션은 `~/.local/share/lurkx/chrome-profile` 에 저장된다(`TL_PROFILE_DIR` 로 변경 가능). 평소 쓰는 Chrome 프로필과는 분리되어 있다
+- 첫 실행 안내를 확인한 기록은 `~/.local/share/lurkx/welcome-seen` 이다. 지우면 안내가 다시 나온다. 폴더는 `TL_DATA_DIR` 로 바꿀 수 있다
+- 예전 이름(tl)으로 쓰던 `~/.local/share/tl/` 이 있으면 처음 실행할 때 `lurkx/` 로 옮긴다. 다시 로그인하지 않아도 된다
 - 실행 중에는 Dock에 Chrome 아이콘이 하나 더 생기고, 시작할 때 창이 잠깐 보였다가 최소화된다
 - 창을 최소화하지 않고 보려면 `npm run tl -- --show`
 - `login` 은 Playwright 없이 일반 Chrome 을 같은 전용 프로필로 띄운다. Google 계정 로그인이 자동화된 브라우저를 거부하기 때문이다

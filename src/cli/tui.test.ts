@@ -9,7 +9,8 @@ import { idleSeconds } from './tui.ts';
 import { Timeline } from './store.ts';
 import type { Tweet } from './tweet.ts';
 import { markWelcomeSeen, welcomeSeen, welcomeView } from './welcome.ts';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { migrateDataDir } from './paths.ts';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -119,4 +120,24 @@ test('첫 실행 안내: 확인하면 기록이 남고, 폴더가 없어도 만�
   markWelcomeSeen(dir);
   assert.equal(welcomeSeen(dir), true);
   rmSync(dir, { recursive: true });
+});
+
+test('데이터 폴더: 옛 폴더만 있으면 옮기고, 새 폴더가 있거나 직접 지정했거나 Chrome 이 쓰는 중이면 그대로', () => {
+  const root = mkdtempSync(join(tmpdir(), 'lurkx-'));
+  const from = join(root, 'tl');
+  const to = join(root, 'lurkx');
+  const profile = join(from, 'chrome-profile');
+  mkdirSync(profile, { recursive: true });
+  writeFileSync(join(from, 'welcome-seen'), 'x');
+
+  assert.equal(migrateDataDir(from, to, { TL_PROFILE_DIR: '/elsewhere' }), false);
+  symlinkSync('host-123', join(profile, 'SingletonLock')); // 대상 없는 링크
+  assert.equal(migrateDataDir(from, to, {}), false);
+  rmSync(join(profile, 'SingletonLock'));
+
+  assert.equal(migrateDataDir(from, to, {}), true);
+  assert.ok(existsSync(join(to, 'welcome-seen')) && existsSync(join(to, 'chrome-profile')));
+  assert.equal(existsSync(from), false);
+  assert.equal(migrateDataDir(from, to, {}), false); // 이미 옮김
+  rmSync(root, { recursive: true });
 });
