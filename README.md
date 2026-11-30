@@ -36,6 +36,39 @@ lurkx opens x.com in a minimized Google Chrome, reads the responses the page rec
 
 ## Install
 
+### Install script
+
+> [!NOTE]
+> The install script downloads from [GitHub Releases](https://github.com/sukjuhong/lurkx/releases), which will be available with v1.0. Until then, build from source and install the local build (see below).
+
+Paste this into Terminal:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sukjuhong/lurkx/main/install.sh | sh
+```
+
+It does two things, and nothing else:
+
+1. Downloads the executable for your Mac (Apple Silicon or Intel), checks its SHA-256, and puts it in `~/.local/bin/lurkx`. Node.js is not needed.
+2. Creates `~/Applications/lurkx.app`. Double-click it in Finder or Launchpad and lurkx opens in a Terminal window. The app is only a launcher for `~/.local/bin/lurkx`, so it always runs the installed version.
+
+Why a script instead of a downloadable app: macOS blocks apps downloaded from the internet unless they are signed and notarized by Apple. Files downloaded with `curl` and apps created on your own Mac are not affected, so nothing has to be allowed in System Settings.
+
+Options are environment variables, for example `curl -fsSL … | LURKX_APP_NAME=worker sh`:
+
+| Variable | Default | Description |
+|---|---|---|
+| `LURKX_APP_NAME` | `lurkx` | Name of the app in Finder and Launchpad |
+| `LURKX_APP_DIR` | `~/Applications` | Where to create the app |
+| `LURKX_BIN_DIR` | `~/.local/bin` | Where to put the executable |
+| `LURKX_BINARY` | | Install a local executable instead of downloading one |
+
+To uninstall (your login session in `~/.local/share/lurkx` is kept; delete it to log out):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sukjuhong/lurkx/main/install.sh | sh -s -- --uninstall
+```
+
 ### From source
 
 ```bash
@@ -45,21 +78,17 @@ npm install
 npm run tl
 ```
 
-### Single executable
-
-You can build one file that runs without Node.js or npm. Building needs [Deno](https://deno.com) (`brew install deno`); running it does not.
+To get the double-clickable app from source, build the executable and install it. Building needs [Deno](https://deno.com) (`brew install deno`); running it does not.
 
 ```bash
 npm run build:bin                              # dist/lurkx (for this Mac's CPU)
 TARGET=x86_64-apple-darwin npm run build:bin   # dist/lurkx-x86_64-apple-darwin (Intel Mac)
-./dist/lurkx
+LURKX_BINARY=dist/lurkx sh install.sh          # install it with the app
 ```
-
-Prebuilt executables will be published on [GitHub Releases](https://github.com/sukjuhong/lurkx/releases) with v1.0.
 
 ## Quick start
 
-1. Run `npm run tl` (or `./dist/lurkx`).
+1. Double-click **lurkx** in Launchpad (or run `lurkx`, or `npm run tl` from source).
 2. Read the one-time intro page and press `Enter`.
 3. If you are not logged in, a Chrome window opens. Log in to x.com, and once the home timeline shows, **quit Chrome with Cmd+Q** (closing the window is not enough).
 4. The feed starts right away. Press `?` on any screen for help.
@@ -219,6 +248,7 @@ Project layout:
 | `src/cli/demo.ts` | Development mode: synthetic timeline and fake browser |
 | `src/cli/bridge.ts`, `extension/` | Extension mode |
 | `scripts/build-bin.sh` | Builds the single executable |
+| `install.sh` | Installs the executable and the launcher app |
 
 The single executable is built with `deno compile`, which packs the Deno runtime, `src` and `playwright-core` into one file (about 83MB on arm64). No browser is bundled. Node.js SEA was not used because `playwright-core` reads files from its own package folder at runtime, which breaks when it is bundled into a single script; Deno keeps `node_modules` in a virtual file system inside the executable.
 
