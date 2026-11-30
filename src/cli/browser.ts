@@ -5,15 +5,15 @@
 // UA 위조로 우회하지 않고, 일반 Chrome 을 띄운 뒤 창만 최소화한다.
 // (macOS 는 화면 밖 --window-position 을 무시하고 창을 화면 안으로 되돌리므로 최소화를 쓴다)
 import { spawn } from 'node:child_process';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, type BrowserContext, type Page } from 'playwright-core';
 import { matchOperation, operationName } from '../shared/protocol.ts';
 import type { Feed } from './feed.ts';
+import { DATA_DIR } from './paths.ts';
 import { tweetUrl, type Tweet } from './tweet.ts';
 
 // 로그인 세션(쿠키)이 저장되는 전용 프로필. 평소 쓰는 Chrome 프로필과 분리되어 있다. 레포 밖에 둔다.
-export const PROFILE_DIR = process.env.TL_PROFILE_DIR ?? join(homedir(), '.local', 'share', 'tl', 'chrome-profile');
+export const PROFILE_DIR = process.env.TL_PROFILE_DIR ?? join(DATA_DIR, 'chrome-profile');
 
 const HOME_URL = 'https://x.com/home';
 const VIEWPORT = { width: 1280, height: 900 };

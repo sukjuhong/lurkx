@@ -71,6 +71,8 @@ async function main(): Promise<void> {
 
   tui = new Tui({ dump, onQuit: () => void shutdown() });
   tui.start();
+  // 첫 실행이면 위험 안내를 먼저 읽게 한다 (로그인 창이 뜨기 전에)
+  await tui.welcome();
   watcher = await connect(tui);
   await tui.attach(watcher);
 }

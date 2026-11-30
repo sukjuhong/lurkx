@@ -8,6 +8,10 @@ import { findMatch, highlight, matches, matchPosition } from './search.ts';
 import { idleSeconds } from './tui.ts';
 import { Timeline } from './store.ts';
 import type { Tweet } from './tweet.ts';
+import { markWelcomeSeen, welcomeSeen, welcomeView } from './welcome.ts';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 test('키 나누기: 방향키·Esc·마우스 휠·여러 키 한꺼번에', () => {
   assert.deepEqual(parseKeys('jk'), ['j', 'k']);
@@ -96,4 +100,23 @@ test('도움말: man 페이지 모양, 모든 섹션, 터미널 폭 안에 들�
     for (const s of HELP) assert.ok(lines[sections[s.id]!]!.includes(s.title));
     assert.ok(lines.every((l) => displayWidth(l) <= width), lines.find((l) => displayWidth(l) > width));
   }
+});
+
+test('첫 실행 안내: 폭에 맞춰 접고, 위험·읽기 전용·키를 담는다', () => {
+  for (const width of [40, 80, 160]) {
+    const lines = welcomeView(width);
+    for (const l of lines) assert.ok(displayWidth(l) <= width, `${width}: ${l}`);
+    const text = lines.join('\n');
+    for (const title of ['RISK', 'READ ONLY', 'KEYS']) assert.ok(lines.includes(title), title);
+    assert.match(text, /locked/);
+    assert.match(text, /Enter to continue/);
+  }
+});
+
+test('첫 실행 안내: 확인하면 기록이 남고, 폴더가 없어도 만든다', () => {
+  const dir = join(mkdtempSync(join(tmpdir(), 'lurkx-')), 'nested');
+  assert.equal(welcomeSeen(dir), false);
+  markWelcomeSeen(dir);
+  assert.equal(welcomeSeen(dir), true);
+  rmSync(dir, { recursive: true });
 });

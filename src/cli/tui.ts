@@ -2,6 +2,7 @@
 //   feed   — 트윗 목록. j/k 로 고르고 Enter 로 상세
 //   detail — 트윗 하나를 로그 이벤트처럼 펼쳐 보기 + 답글
 //   photo  — 첨부 사진을 터미널에 그리기 (지원하는 터미널만)
+//   welcome — 첫 실행 안내 (계정 잠김 위험·기본 키). Enter 로 확인하면 다시 안 나온다
 //   boss   — 어느 화면에서든 b/Esc: 가짜 서버 로그. 다시 누르면 하던 화면으로
 // 색은 쓰지 않고 흐리게/굵게/반전만 쓴다.
 import { spawn } from 'node:child_process';
@@ -18,6 +19,7 @@ import { cleanText, detailLines, detailView, formatTimestamp, parseThumbMark, tw
 import { TAB_OF, Timeline } from './store.ts';
 import { tweetUrl, type Media, type Tweet } from './tweet.ts';
 import { displayWidth, padWidth, truncateWidth, wrap } from './width.ts';
+import { markWelcomeSeen, welcomeSeen, welcomeView } from './welcome.ts';
 
 const ESC = '\x1b[';
 const dim = (s: string) => `${ESC}2m${s}${ESC}0m`;
@@ -55,7 +57,7 @@ export function idleSeconds(env: NodeJS.ProcessEnv = process.env): number {
   return Number.isFinite(n) && n >= 0 ? n : DEFAULT_IDLE_SECONDS;
 }
 
-type Mode = 'feed' | 'detail' | 'photo' | 'help';
+type Mode = 'feed' | 'detail' | 'photo' | 'help' | 'welcome';
 type Replies = Tweet[] | 'loading' | 'failed';
 interface Detail {
   tweet: Tweet;
@@ -94,8 +96,11 @@ export class Tui {
   private photos: Media[] = [];
   private photoIndex = 0;
   /** ? 도움말: 닫으면 돌아갈 화면과 스크롤 위치 */
-  private helpReturn: Exclude<Mode, 'help'> = 'feed';
+  private helpReturn: Exclude<Mode, 'help' | 'welcome'> = 'feed';
   private helpScroll = 0;
+  /** 첫 실행 안내: 스크롤 위치와 확인(Enter)을 기다리는 쪽 */
+  private welcomeScroll = 0;
+  private welcomeDone: (() => void) | undefined;
   private imageProtocol = detectImageProtocol();
   /** 상세 화면 썸네일. 상세를 열 때마다 꺼진 상태로 시작하고, p 를 눌렀을 때만 그린다 */
   private thumbs = false;
@@ -209,6 +214,16 @@ export class Tui {
     clearInterval(this.spinnerTimer);
     this.out.write(`${clearImages(this.imageProtocol)}${ESC}?1000l${ESC}?1006l${ESC}?25h${ESC}?1049l`);
     if (process.stdin.isTTY) process.stdin.setRawMode(false);
+  }
+
+  /** 처음 실행이면 안내 화면을 보여주고 Enter 를 누를 때까지 기다린다. 이미 봤으면 바로 끝난다 */
+  welcome(): Promise<void> {
+    if (welcomeSeen()) return Promise.resolve();
+    this.mode = 'welcome';
+    this.render(true);
+    return new Promise((resolve) => {
+      this.welcomeDone = resolve;
+    });
   }
 
   async attach(w: Watcher): Promise<void> {
@@ -483,6 +498,7 @@ export class Tui {
     // 가짜 화면에서는 다른 키를 모두 무시한다 (옆에서 보는 사람 앞에서 실수로 트윗이 나오지 않게)
     if (this.boss) return;
     if (this.input !== null) return this.onInputKey(key);
+    if (this.mode === 'welcome') return this.onWelcomeKey(key);
     if (key === '?' && this.mode !== 'help') return this.openHelp();
     if (this.mode === 'feed') this.onFeedKey(key);
     else if (this.mode === 'detail') this.onDetailKey(key);
@@ -610,7 +626,7 @@ export class Tui {
 
   /** 지금 화면의 키 설명이 위에 오도록 연다 */
   private openHelp(): void {
-    if (this.mode === 'help') return;
+    if (this.mode === 'help' || this.mode === 'welcome') return;
     this.helpReturn = this.mode;
     const section: HelpSection = this.mode === 'feed' ? (this.viewProfile ? 'profile' : 'feed') : this.mode;
     const at = helpView(this.cols).sections[section] ?? 0;
@@ -652,6 +668,41 @@ export class Tui {
     });
     const end = Math.min(all.length, this.helpScroll + height);
     this.paint(lines, this.statusLine(` Manual page feed-worker(1) line ${end}/${all.length}`, 'j/k q:close '));
+  }
+
+  private onWelcomeKey(key: string): void {
+    const page = Math.max(1, Math.floor(this.listHeight / 2));
+    switch (key) {
+      case 'j': case 'down': this.welcomeScroll++; break;
+      case 'k': case 'up': this.welcomeScroll--; break;
+      case 'wheeldown': this.welcomeScroll += WHEEL_LINES; break;
+      case 'wheelup': this.welcomeScroll -= WHEEL_LINES; break;
+      case 'ctrl-d': case 'pagedown': case 'space': this.welcomeScroll += page; break;
+      case 'ctrl-u': case 'pageup': this.welcomeScroll -= page; break;
+      case 'enter':
+        markWelcomeSeen();
+        this.mode = 'feed';
+        this.welcomeDone?.();
+        this.welcomeDone = undefined;
+        return this.render(true);
+      // 확인하지 않고 끝내면 다음에 다시 보여준다
+      case 'q': return this.options.onQuit();
+      default: return;
+    }
+    this.render();
+  }
+
+  private paintWelcome(): void {
+    const width = this.cols;
+    const all = welcomeView(width);
+    const height = this.listHeight;
+    this.welcomeScroll = Math.max(0, Math.min(this.welcomeScroll, all.length - height));
+    const lines = all.slice(this.welcomeScroll, this.welcomeScroll + height).map((l) => {
+      const t = truncateWidth(l, width);
+      return /^[A-Z]/.test(t) ? bold(t) : t;
+    });
+    const end = Math.min(all.length, this.welcomeScroll + height);
+    this.paint(lines, this.statusLine(` Manual page feed-worker(7) line ${end}/${all.length}`, 'enter:continue q:quit '));
   }
 
   private onPhotoKey(key: string): void {
@@ -723,6 +774,7 @@ export class Tui {
       if (this.mode === 'photo') return this.paintPhoto();
       if (this.mode === 'detail') return this.paintDetail();
       if (this.mode === 'help') return this.paintHelp();
+      if (this.mode === 'welcome') return this.paintWelcome();
       this.paintFeed();
     });
   }
