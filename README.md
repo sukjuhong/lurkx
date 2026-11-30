@@ -133,7 +133,21 @@ npm test          # 파서·렌더링·키·목록 테스트 (합성 fixture)
 npm run typecheck
 ```
 
-Node 23.6+ 의 TypeScript 타입 제거 기능으로 `.ts` 를 바로 실행한다. 별도 빌드 단계는 확장에만 있다.
+Node 23.6+ 의 TypeScript 타입 제거 기능으로 `.ts` 를 바로 실행한다. 개발할 때는 빌드 단계가 없다(확장만 `npm run build:ext`).
+
+### 실행 파일 만들기
+
+Node·npm 이 없는 사람도 쓸 수 있게 실행 파일 하나로 묶는다. 빌드할 때만 [Deno](https://deno.com) 가 필요하다(`brew install deno`).
+
+```bash
+npm run build:bin                              # dist/lurkx (이 Mac 의 CPU 용)
+TARGET=x86_64-apple-darwin npm run build:bin   # dist/lurkx-x86_64-apple-darwin (Intel Mac)
+./dist/lurkx                                   # npm run tl 과 같다 (login, --show, --bridge 등도 같음)
+```
+
+- `deno compile` 로 Deno 런타임 + `src` + `playwright-core` 를 한 파일에 넣는다. 개발 의존성은 넣지 않는다 (arm64 약 83MB)
+- 브라우저는 넣지 않는다. 기본 모드와 똑같이 설치된 Google Chrome 을 쓴다
+- Node SEA 를 쓰지 않은 이유: `playwright-core` 가 실행 중에 자기 패키지 폴더의 파일(`package.json` 등)을 읽어서 한 파일로 번들하면 깨진다. Deno 는 `node_modules` 를 실행 파일 안의 가상 파일 시스템으로 넣어 그대로 동작한다
 
 ## 주의
 
