@@ -1,10 +1,10 @@
-# tailx 작업 규칙
+# lurkx 작업 규칙
 
 ## 작업 관리: GitHub 이슈
 
-- 할 일은 모두 [이슈](https://github.com/sukjuhong/tailx/issues)로 관리한다. 새 아이디어·버그·확인할 것이 생기면 먼저 이슈를 만들고 작업한다.
+- 할 일은 모두 [이슈](https://github.com/sukjuhong/lurkx/issues)로 관리한다. 새 아이디어·버그·확인할 것이 생기면 먼저 이슈를 만들고 작업한다.
 - `gh` 는 이 레포에서 **개인 계정**으로 쓴다. 기본 계정이 다를 수 있으므로 토큰을 지정한다:
-  `GH_TOKEN=$(gh auth token -u sukjuhong) gh issue list -R sukjuhong/tailx`
+  `GH_TOKEN=$(gh auth token -u sukjuhong) gh issue list -R sukjuhong/lurkx`
 - 다음에 할 묶음은 마일스톤으로 모은다 (예: `v0.2 읽기 편의·위장 강화`). 마일스톤이 없는 이슈는 백로그.
 - `v1.0 누구나 쓰기` 를 마치면 `package.json` 버전을 1.0.0 으로 올리고 GitHub Releases 로 배포한다 (#21).
 - 하지 않기로 한 것은 이유를 적고 `not-planned` 라벨 + "not planned" 로 닫아 결정을 남긴다 (예: #13 쓰기 동작).
