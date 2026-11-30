@@ -5,9 +5,11 @@
 //   npm run tl -- --bridge      확장 모드: 평소 쓰는 Chrome 의 x.com 탭에서 받기 (스트림 출력)
 //   --oneline                   스트림 출력에서 트윗 하나를 한 줄로 (원문 줄바꿈은 ⏎)
 //   --dump                      받은 원본 응답을 .dump/ 에 저장 (파서 디버깅용, 커밋 금지)
+//   --demo                      개발 모드: Chrome·x.com 없이 합성 데이터로 띄우기 (npm run dev)
 // 출력이 터미널이면 화면을 직접 그리고(tui.ts, 키는 README 참고), 파이프로 보내면 로그 줄로 흘려 쓴다(feed.ts).
 import { startBridge } from './bridge.ts';
 import { login, NotLoggedInError, watch, type Sink, type Watcher } from './browser.ts';
+import { demoWatcher } from './demo.ts';
 import { createFeed } from './feed.ts';
 import { migrateDataDir } from './paths.ts';
 import { Tui } from './tui.ts';
@@ -15,6 +17,7 @@ import { Tui } from './tui.ts';
 const args = process.argv.slice(2);
 const dump = args.includes('--dump');
 const show = args.includes('--show');
+const demo = args.includes('--demo');
 const feed = createFeed({ dump, oneline: args.includes('--oneline') });
 
 let watcher: Watcher | undefined;
@@ -44,6 +47,7 @@ const loginNotice = (retry: boolean) => [
 
 /** 숨은 Chrome 으로 연결한다. 로그인이 안 되어 있으면 로그인 창을 띄우고, 닫히면 다시 시도한다 */
 async function connect(sink: Sink): Promise<Watcher> {
+  if (demo) return demoWatcher(sink);
   for (let attempt = 0; ; attempt++) {
     try {
       return await watch(sink, { show });
@@ -60,7 +64,8 @@ async function connect(sink: Sink): Promise<Watcher> {
 }
 
 async function main(): Promise<void> {
-  migrateDataDir();
+  // 개발 모드는 데이터 폴더(로그인 프로필·첫 실행 기록)를 건드리지 않는다
+  if (!demo) migrateDataDir();
   if (args[0] === 'login') return login(feed);
   if (args.includes('--bridge')) return startBridge(feed);
 
@@ -74,9 +79,10 @@ async function main(): Promise<void> {
   tui = new Tui({ dump, onQuit: () => void shutdown() });
   tui.start();
   // 첫 실행이면 위험 안내를 먼저 읽게 한다 (로그인 창이 뜨기 전에)
-  await tui.welcome();
+  if (!demo) await tui.welcome();
   watcher = await connect(tui);
   await tui.attach(watcher);
+  if (demo) tui.system('demo mode: synthetic data, no connection to x.com');
 }
 
 main().catch((e: Error) => {

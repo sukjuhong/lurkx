@@ -74,6 +74,7 @@ lurkx login        open the login window only, e.g. to switch accounts
 lurkx --show       keep the Chrome window open instead of minimized (debugging)
 lurkx --bridge     extension mode: read from the x.com tab in your everyday Chrome
 lurkx --dump       save raw responses to .dump/ (for fixing the parser)
+lurkx --demo       try it with made-up tweets, without Chrome or x.com (npm run dev)
 lurkx --oneline    when piped, put each tweet on one line
 ```
 
@@ -196,9 +197,12 @@ npm run tl -- --bridge     # starts the bridge on 127.0.0.1:7878
 ## Development
 
 ```bash
+npm run dev          # run the TUI with made-up tweets: no Chrome, no x.com, no login
 npm test             # parser, rendering, key and list tests (synthetic fixtures)
 npm run typecheck
 ```
+
+`npm run dev` (`--demo`) replaces the browser with a fake one that answers with synthetic responses shaped like x.com's, so the real parser and screens run unchanged. Loading more, refreshing, switching tabs, detail with replies and `@id` all work, with a short delay like real requests. It never touches your login profile or the intro record. The made-up users and tweets live in [`src/cli/demo.ts`](src/cli/demo.ts); `@` works for the people listed there.
 
 `.ts` files run directly with Node.js type stripping, so there is no build step during development. Only the extension needs `npm run build:ext`.
 
@@ -212,6 +216,7 @@ Project layout:
 | `src/cli/parse.ts` | Turns x.com responses into tweets |
 | `src/cli/render.ts`, `width.ts` | Log-line rendering and display-width wrapping |
 | `src/cli/help.ts`, `welcome.ts` | Help and intro pages |
+| `src/cli/demo.ts` | Development mode: synthetic timeline and fake browser |
 | `src/cli/bridge.ts`, `extension/` | Extension mode |
 | `scripts/build-bin.sh` | Builds the single executable |
 
@@ -227,7 +232,7 @@ Bug reports and ideas are welcome in [Issues](https://github.com/sukjuhong/lurkx
 - **Stay unremarkable.** Monochrome only (dim, bold, reverse). No colors, notifications or sounds.
 - **Never attach `.dump/` files** to issues or pull requests. They contain real timelines and account information.
 
-Before opening a pull request, run `npm run typecheck && npm test`.
+Most screen work can be done with `npm run dev`, without logging in. Before opening a pull request, run `npm run typecheck && npm test`.
 
 ## License
 
