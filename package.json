@@ -20,6 +20,7 @@
     "build:ext": "esbuild extension/src/inject.ts extension/src/content.ts extension/src/background.ts --bundle --format=iife --target=chrome120 --outdir=extension/dist",
     "watch:ext": "npm run build:ext -- --watch",
     "tl": "node src/cli/main.ts",
+    "build:bin": "sh scripts/build-bin.sh",
     "typecheck": "tsc -p . && tsc -p extension",
     "test": "node --test 'src/**/*.test.ts'"
   },

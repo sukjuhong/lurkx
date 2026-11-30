@@ -3,3 +3,4 @@ extension/dist/
 # 원본 응답 덤프: 타임라인 내용·계정 정보가 들어 있으므로 절대 커밋하지 않는다
 .dump/
 .DS_Store
+dist/
