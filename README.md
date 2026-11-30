@@ -1,155 +1,234 @@
 # lurkx
 
-x.com 홈 타임라인을 평범한 애플리케이션 로그처럼 터미널에 보여준다.
+**Read your X (Twitter) timeline in the terminal, disguised as boring application logs.**
 
 ```
 2026-11-27 10:31:02.114 INFO  [feed-worker] @alice media=1
-    오늘 점심 뭐 먹지
+    what should I get for lunch
 2026-11-27 10:31:40.551 INFO  [feed-worker] @bob via=@carol
-    배포 끝
-    퇴근
-    > @dave: 인용된 트윗은 한 줄로 짧게
+    deploy done
+    heading home
+    > @dave: quoted tweets are shortened to one line
 ```
 
-헤더는 흐리게, 작성자는 굵게, 선택한 트윗은 반전으로만 표시하고 색은 쓰지 않는다. 본문은 터미널 폭에 맞춰 줄바꿈한다(한글·이모지 2칸 계산).
-`𝐁𝐎𝐋𝐃` 같은 장식용 유니코드는 일반 글자로 바꾼다(한글 자모 `ㅋㅋ` 는 그대로 둔다).
+lurkx opens x.com in a minimized Google Chrome, reads the responses the page receives on its own, and draws your timeline as log lines. No colors, no notifications, and a boss key that swaps everything for a fake server log.
 
-## 동작 방식
+> [!WARNING]
+> lurkx is an unofficial tool and is not affiliated with X Corp. Reading x.com through an automated browser is a gray area under the X terms of service, and **the risk of your account being locked is low but not zero.** Use it at your own risk.
 
-API를 직접 호출하거나 브라우저를 흉내 내지 않는다. **진짜 Chrome의 x.com 페이지가 스스로 받은 응답을 읽어 올 뿐**이다. 데이터를 받는 경로는 두 가지다.
+## Features
 
-```
-[기본] tl 이 띄운 최소화된 Chrome ──(페이지가 직접 요청/응답)──▶ 응답 관찰 ──▶ 파싱 → 로그 출력
-[확장] 평소 쓰는 Chrome 의 x.com 탭 ──▶ 확장: 응답 복사 ──POST 127.0.0.1:7878──▶ 파싱 → 로그 출력
-```
+- **Looks like logs**: tweets become `INFO [feed-worker]` lines. Only dim, bold and reverse video, never colors
+- **Boss key**: `b` / `Esc` switches any screen to a fake log of API requests, SQL and scheduler jobs. It also kicks in after 60 seconds idle
+- **Read-only**: never likes, follows, posts or sends messages
+- **Gentle on x.com**: requests are sent by the real page only when you act, one at a time, at least 1.5 seconds apart
+- **Full reading flow**: For you / Following tabs, detail view with replies and threads, someone's profile posts, search in loaded tweets
+- **Images in the terminal**: previews and full-size photos in iTerm2, WezTerm, kitty and Ghostty
+- **Proper text width**: wraps CJK and emoji as two columns and turns decorative Unicode like `𝐁𝐎𝐋𝐃` into plain letters
+- **Pipe friendly**: when piped, streams plain log lines instead of drawing a screen
 
-- `src/cli/browser.ts`: 기본 모드. Playwright로 설치된 Google Chrome을 띄우고 창을 최소화한다
-  - headless는 쓰지 않는다. x.com이 `HeadlessChrome`을 첫 페이지부터 차단하기 때문이고, UA 위조로 우회하지 않는다
-- `src/cli/bridge.ts` + `extension/`: 확장 모드
-- `src/cli/tui.ts`: 터미널 화면(목록·상세·사진·보스 키). `store.ts` 탭별 목록, `keys.ts` 키 입력, `image.ts` 터미널 이미지
-- `src/cli/feed.ts`: 스트림 출력(확장 모드, 파이프로 보낼 때)
-- `src/cli/parse.ts`, `render.ts`, `width.ts`: 공통 파싱·렌더링·줄바꿈
+## Requirements
 
-## 사용법 (기본 모드)
+- macOS (Apple Silicon or Intel)
+- [Google Chrome](https://www.google.com/chrome/) installed in `/Applications`
+- An X account
+- To run from source: Node.js 23.6 or later
+
+## Install
+
+### From source
 
 ```bash
+git clone https://github.com/sukjuhong/lurkx.git
+cd lurkx
 npm install
-npm run tl               # 최소화된 Chrome 으로 타임라인 보기
-npm run tl -- login      # 로그인 창만 띄우기 (계정을 바꿀 때)
+npm run tl
 ```
 
-처음 실행하면 안내 화면(계정 잠김 위험·읽기 전용·기본 키)이 한 번 나온다. `Enter` 로 확인하면 다음부터 나오지 않고, `q` 로 나가면 다음에 다시 나온다.
+### Single executable
 
-로그인 세션이 없으면 로그인 창이 자동으로 뜬다. 그 Chrome 창에서 x.com 에 로그인하고, 홈이 보이면 **Cmd+Q 로 Chrome 을 종료**한다(창만 닫으면 종료되지 않는다).
-종료되면 바로 이어서 피드가 나온다. 로그인하지 않고 닫으면 로그인 창을 다시 띄우고, 기다리는 동안 `Ctrl+C` 로 취소하면 로그인 창도 함께 닫힌다.
-
-`less` 처럼 화면 전체를 쓴다(종료하면 원래 터미널 화면으로 돌아온다). 맨 아래 줄은 상태 표시줄이다.
-**어느 화면에서든 `?` 를 누르면 키 도움말**(man 페이지 모양, 지금 화면의 키부터)이 나온다. 키 목록은 `src/cli/help.ts` 한 곳에서 관리하고, 아래 표도 그 내용과 맞춘다.
-
-**목록**
-
-| 키 | 동작 |
-|---|---|
-| `j` / `k` (↓ / ↑, 마우스 휠) | 다음·이전 트윗 선택. 맨 아래에서 `j` 를 누르면 이전 트윗을 더 불러온다 |
-| `Ctrl+d` / `Ctrl+u`, `g` / `G` | 5개씩 이동, 맨 위·맨 아래 |
-| `Enter` (`l`) | 상세 보기 |
-| `f` | 추천 ↔ 팔로잉 탭 전환 (탭마다 목록과 선택 위치를 따로 기억) |
-| `m` | 더 불러오기 (다음 페이지가 올 때까지 휠로 조금씩 스크롤) |
-| `r` | 새로고침 (새 트윗은 위에 추가되고 선택은 그대로) |
-| `o` | 선택한 트윗을 브라우저에서 열기 |
-| `/` | 검색 (아래 참고) |
-| `@` | 특정 사람의 글 보기: 아이디 입력 후 `Enter` (아래 참고) |
-| `n` / `N` | 다음·이전 검색 결과 |
-| `q` | 종료 (사람의 글을 보고 있으면 홈 목록으로) |
-
-**검색 `/`** — `less` 처럼 `/키워드` + `Enter`. 이미 불러온 트윗(지금 탭)의 본문·작성자·인용 트윗에서 대소문자 구분 없이 찾고, 일치 부분은 밑줄로 표시한다.
-`n` / `N` 으로 다음·이전 결과로 가고, 끝에 닿으면 반대쪽 끝에서 이어서 찾는다. 입력 취소는 빈 상태에서 `Backspace` 또는 `Ctrl+G`(`Esc` 는 보스 키), 밑줄을 지우려면 `/` + `Enter`.
-x.com 에 요청하지 않으므로 아직 불러오지 않은 트윗은 찾지 못한다(`m` 으로 더 불러온 뒤 `n`).
-
-**특정 사람의 글 `@`** — 목록에서 `@아이디` + `Enter`, 또는 상세 화면에서 `u`. 그 사람 프로필의 게시물(글·리트윗, 고정 트윗 포함)을 같은 목록 화면으로 보여주고 상태 표시줄에 `[@아이디]` 로 표시한다.
-`j`/`k`·`Enter`·`/` 검색·`m`(또는 맨 아래에서 `j`) 더 불러오기·`r` 새로고침이 그대로 되고, `q` 로 홈 목록으로 돌아온다. 한 번 연 사람의 글은 실행 중 기억해 다시 열면 바로 나온다.
-숨은 Chrome 의 프로필 전용 탭에서 `x.com/<아이디>` 를 연다(홈·상세 탭의 위치는 그대로). 비공개 계정·없는 계정은 글을 받지 못해 안내만 나온다.
-입력줄(`/`, `@`)에서는 `b` 가 글자로 들어가므로 보스 키는 `Esc` 를 쓴다.
-
-**상세** — 로그 이벤트 하나를 펼친 것처럼 `key value` 로 보여준다: 작성자·시각·URL·지표(답글/리트윗/인용/좋아요/조회수)·전체 본문·첨부·인용 트윗 전문, 답글(`replies:`), 그리고 맨 아래에 이 트윗이 답글일 때 위쪽 대화(`in_reply_to:`, 원글부터).
-답글은 숨은 Chrome 의 두 번째 탭이 그 트윗 페이지를 열어 받아 온다(몇 초 걸림, 한 번 받은 건 기억).
-
-| 키 | 동작 |
-|---|---|
-| `j` / `k`, `Ctrl+d` / `Ctrl+u`, `g` / `G` | 스크롤 |
-| `]` / `[` (`Tab` / `Shift+Tab`) | 답글·`in_reply_to` 트윗을 하나씩 고르기 (반전 표시) |
-| `Enter` | 고른 트윗의 상세로 들어가기 (스레드 따라가기) |
-| `u` | 이 트윗 작성자의 글 보기 |
-| `p` | 첨부 아래에 미리보기 펼치기/접기 |
-| `P` | 첨부 사진 크게 보기 |
-| `o` | 브라우저에서 열기 (트윗을 골라 두었으면 그 트윗) |
-| `q` / `h` / `Backspace` | 한 단계 뒤로 (들어온 순서대로 돌아가고, 처음 상세면 목록으로). 스크롤·선택 위치는 그대로 복원 |
-
-**미리보기 `p`** — 상세 화면은 사진 없이 열리고, `p` 를 누르면 첨부 아래에 작은 미리보기(240px, 10KB 안팎)를 펼친다(다시 누르면 접힘, 상세를 새로 열면 접힌 상태).
-스크롤하는 동안에는 자리만 비워 두고, 키 입력이 0.15초 멈추면 그때 한 번 그린다.
-화면에 통째로 들어올 때만 그리고, 위아래로 걸쳐 있으면 `[preview — scroll to show]` 만 보인다. kitty 방식은 한 번 보낸 이미지를 위치만 바꿔 다시 그린다.
-
-**사진 `P`** — `h` / `l` 이전·다음, `o` 브라우저에서 열기(동영상 재생), `q` 상세로. 동영상은 썸네일만 보여준다.
-이미지를 그릴 수 있는 터미널에서만 나온다: iTerm2·WezTerm·Orca(iTerm 방식), kitty·Ghostty(kitty 방식).
-자동 감지가 틀리면 `TL_IMAGE=iterm|kitty|none` 으로 지정한다. 사진은 공개 CDN(`pbs.twimg.com`)에서 직접 받는다.
-
-**보스 키 `b` / `Esc`** — 어느 화면에서든 API 요청·SQL·스케줄러 로그처럼 보이는 가짜 로그 화면으로 바뀐다. 다시 누르면 하던 화면으로 돌아온다.
-가짜 화면에서는 `b`/`Esc`/`Ctrl+C` 외의 키를 모두 무시한다.
-**60초 동안 입력(키·마우스 휠)이 없으면 저절로 보스 화면으로 바뀐다.** 시간은 `TL_IDLE_SECONDS=120` 처럼 바꾸고, `0` 이면 끈다. `Esc` 를 "뒤로"에 쓰지 않는 이유는, 급할 때 누르는 키가 화면마다 다르게 동작하면 안 되기 때문이다.
-
-x.com 에 요청이 나가는 동작(더 불러오기·새로고침·탭 전환·상세)은 하나씩, 최소 1.5초 간격으로 실행한다(사람 속도 이상으로 요청하지 않도록).
-마우스 휠을 받기 때문에 화면에서 글자를 드래그해 선택하려면 터미널에 따라 `Shift`(iTerm 은 `Option`)를 누른 채 드래그한다.
-
-- 로그인 세션은 `~/.local/share/lurkx/chrome-profile` 에 저장된다(`TL_PROFILE_DIR` 로 변경 가능). 평소 쓰는 Chrome 프로필과는 분리되어 있다
-- 첫 실행 안내를 확인한 기록은 `~/.local/share/lurkx/welcome-seen` 이다. 지우면 안내가 다시 나온다. 폴더는 `TL_DATA_DIR` 로 바꿀 수 있다
-- 예전 이름(tl)으로 쓰던 `~/.local/share/tl/` 이 있으면 처음 실행할 때 `lurkx/` 로 옮긴다. 다시 로그인하지 않아도 된다
-- 실행 중에는 Dock에 Chrome 아이콘이 하나 더 생기고, 시작할 때 창이 잠깐 보였다가 최소화된다
-- 창을 최소화하지 않고 보려면 `npm run tl -- --show`
-- `login` 은 Playwright 없이 일반 Chrome 을 같은 전용 프로필로 띄운다. Google 계정 로그인이 자동화된 브라우저를 거부하기 때문이다
-- 같은 이유로 Playwright 기본 플래그 `--use-mock-keychain` 을 빼서, 두 실행 방식이 같은 macOS 키체인으로 쿠키를 암호화·복호화하게 했다
-
-출력을 파이프로 보내면(`npm run tl | tee feed.log`) 화면을 그리지 않고 예전처럼 로그 줄로 흘려 쓴다. 이때 `--oneline` 으로 트윗 하나를 한 줄로 볼 수 있다.
-
-## 확장 모드
+You can build one file that runs without Node.js or npm. Building needs [Deno](https://deno.com) (`brew install deno`); running it does not.
 
 ```bash
-npm run build:ext                # extension/dist 생성
-npm run tl -- --bridge           # 브리지 시작 (127.0.0.1:7878)
+npm run build:bin                              # dist/lurkx (for this Mac's CPU)
+TARGET=x86_64-apple-darwin npm run build:bin   # dist/lurkx-x86_64-apple-darwin (Intel Mac)
+./dist/lurkx
 ```
 
-1. Chrome → `chrome://extensions` → 개발자 모드 켜기 → **압축해제된 확장 프로그램 로드** → `extension/` 폴더 선택
-2. x.com 탭을 열고(이미 열려 있었다면 새로고침) 홈에서 스크롤하면 터미널에 로그 줄로 출력된다(키 조작·상세 보기는 기본 모드에서만)
-3. 확장 코드를 고친 뒤에는 `npm run build:ext` → 확장 새로고침 → x.com 탭 새로고침
+Prebuilt executables will be published on [GitHub Releases](https://github.com/sukjuhong/lurkx/releases) with v1.0.
 
-## 파서가 안 맞을 때
+## Quick start
 
-x.com 응답 구조는 공개 스펙이 아니라 바뀔 수 있다. `--dump` 를 붙이면 원본 응답을 `.dump/` 에 저장하니 비교해서 맞춘다.
-`.dump/` 에는 타임라인과 계정 정보가 들어 있으므로 **커밋하거나 공유하지 않는다** (`.gitignore` 처리됨).
+1. Run `npm run tl` (or `./dist/lurkx`).
+2. Read the one-time intro page and press `Enter`.
+3. If you are not logged in, a Chrome window opens. Log in to x.com, and once the home timeline shows, **quit Chrome with Cmd+Q** (closing the window is not enough).
+4. The feed starts right away. Press `?` on any screen for help.
 
-## 개발
+Your login stays in a dedicated Chrome profile, separate from your everyday Chrome. To switch accounts, run `npm run tl -- login`.
+
+## Usage
+
+```
+lurkx              watch the timeline (npm run tl)
+lurkx login        open the login window only, e.g. to switch accounts
+lurkx --show       keep the Chrome window open instead of minimized (debugging)
+lurkx --bridge     extension mode: read from the x.com tab in your everyday Chrome
+lurkx --dump       save raw responses to .dump/ (for fixing the parser)
+lurkx --oneline    when piped, put each tweet on one line
+```
+
+From source, pass options after `--`, for example `npm run tl -- --show`.
+
+When the output is piped (`npm run tl | tee feed.log`), lurkx does not draw a screen and streams log lines instead.
+
+## Keys
+
+Press `?` anywhere for the full list, shown as a man page. The key list lives in [`src/cli/help.ts`](src/cli/help.ts).
+
+### List
+
+| Key | Action |
+|---|---|
+| `j` / `k`, `↓` / `↑`, mouse wheel | Next / previous tweet. `j` at the bottom loads older tweets |
+| `Ctrl+d` / `Ctrl+u` | Move 5 tweets down / up |
+| `g` / `G` | First / last tweet |
+| `Enter` / `l` | Open detail |
+| `f` | Switch For you ↔ Following. Each tab keeps its own list and selection |
+| `m` | Load more older tweets |
+| `r` | Refresh. New tweets are added on top and the selection stays |
+| `o` | Open the selected tweet in the browser |
+| `/`, then `n` / `N` | Search loaded tweets, then next / previous match |
+| `@` | Open someone's posts: type an id, then `Enter` |
+| `q` | Quit (back to home when viewing someone's posts) |
+
+### Detail
+
+| Key | Action |
+|---|---|
+| `j` / `k`, `Ctrl+d` / `Ctrl+u`, `g` / `G` | Scroll |
+| `]` / `[`, `Tab` / `Shift+Tab` | Select a reply or an `in_reply_to` tweet |
+| `Enter` | Open the selected tweet (follow the thread) |
+| `u` | Open the author's posts |
+| `p` | Show / hide previews under attachments |
+| `P` | View attached photos full size |
+| `o` | Open in the browser (the selected tweet, if any) |
+| `q` / `h` / `Backspace` | Back one step. Scroll and selection are restored |
+
+### Photos
+
+| Key | Action |
+|---|---|
+| `h` / `l` | Previous / next |
+| `o` | Open in the browser (plays videos) |
+| `q` | Back to detail |
+
+### Anywhere
+
+| Key | Action |
+|---|---|
+| `b` / `Esc` | Boss key: fake server log ↔ back. On the input line (`/`, `@`) only `Esc` works, because `b` is typed as a letter |
+| `?` | Help (`q` or `?` to close) |
+| `Ctrl+c` | Quit |
+
+### Details
+
+- **Detail view** shows a tweet as an expanded log event in `key value` form: author, time, URL, metrics, full text, attachments, the quoted tweet, `replies:`, and the conversation above it as `in_reply_to:`. Replies are loaded by a second tab of the hidden Chrome and remembered once loaded.
+- **Search** (`/`) looks at the text, author and quoted tweet of tweets already loaded in the current tab, ignoring case, and underlines matches. It sends no request, so load more with `m` to search further back. Cancel with `Backspace` on an empty line or `Ctrl+g`; clear the underline with `/` then `Enter`.
+- **Someone's posts** (`@id` in the list, or `u` in detail) open in a separate tab of the hidden Chrome, so the home and detail tabs keep their position. Private and nonexistent accounts show only a notice.
+- **Previews** are small (240px). They are drawn once scrolling pauses, and only when fully on screen.
+- **Selecting text**: the mouse wheel is captured, so hold `Shift` (`Option` in iTerm2) while dragging.
+
+## Configuration
+
+| Environment variable | Default | Description |
+|---|---|---|
+| `TL_IDLE_SECONDS` | `60` | Switch to the boss screen after this many idle seconds. `0` turns it off |
+| `TL_IMAGE` | auto | Image protocol: `iterm`, `kitty` or `none` |
+| `TL_DATA_DIR` | `~/.local/share/lurkx` | Where lurkx keeps its files |
+| `TL_PROFILE_DIR` | `$TL_DATA_DIR/chrome-profile` | The dedicated Chrome profile that holds the login session |
+| `TL_CHROME_PATH` | `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome` | Chrome used by `login` |
+
+Files in the data folder:
+
+- `chrome-profile/`: the login session. Delete it to log out
+- `welcome-seen`: written when you confirm the intro page. Delete it to see the intro again
+
+If `~/.local/share/tl/` from the old name exists, lurkx moves it to `~/.local/share/lurkx/` on the next run, so you stay logged in.
+
+## How it works
+
+lurkx never calls the X API and never imitates a browser. **It only reads the responses that a real Chrome page received on its own.**
+
+```
+[default]   minimized Chrome started by lurkx ──(the page sends its own requests)──▶ watch responses ──▶ parse → log lines
+[extension] the x.com tab in your everyday Chrome ──▶ extension copies responses ──POST 127.0.0.1:7878──▶ parse → log lines
+```
+
+Design choices:
+
+- **No headless mode.** x.com blocks `HeadlessChrome` from the first page. lurkx starts a normal Chrome and minimizes the window instead of faking the user agent.
+- **No forged requests.** Loading more, refreshing and opening details are done by scrolling, clicking and navigating the page, the way a person would.
+- **Login uses plain Chrome.** Google account login rejects automated browsers, so `login` starts Chrome without Playwright on the same dedicated profile. For the same reason Playwright's `--use-mock-keychain` flag is removed, so both launch modes read cookies through the same macOS keychain.
+- **Only the screen is disguised.** Your connection to x.com is still visible on the network.
+
+While running you will see an extra Chrome icon in the Dock, and the window shows briefly at startup before it is minimized.
+
+### Extension mode
+
+Instead of a separate Chrome, read from the x.com tab you already have open. This mode only streams log lines; keys and the detail view are available in default mode.
 
 ```bash
-npm test          # 파서·렌더링·키·목록 테스트 (합성 fixture)
+npm run build:ext          # builds extension/dist
+npm run tl -- --bridge     # starts the bridge on 127.0.0.1:7878
+```
+
+1. In Chrome, open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and select the `extension/` folder.
+2. Open (or reload) an x.com tab and scroll the home timeline.
+
+## Troubleshooting
+
+**Tweets are missing or look wrong.** The x.com response format is not a public spec and changes from time to time. Run with `--dump` to save raw responses to `.dump/` and compare them with [`src/cli/parse.ts`](src/cli/parse.ts). `.dump/` contains your timeline and account information, so **never commit or share it** (it is in `.gitignore`).
+
+**The login window keeps coming back.** Make sure you quit Chrome with Cmd+Q after the home timeline shows. Closing the window leaves Chrome running.
+
+**Images do not show.** Only iTerm2, WezTerm and Orca (iTerm protocol) and kitty and Ghostty (kitty protocol) can draw images. If detection is wrong, set `TL_IMAGE`.
+
+## Development
+
+```bash
+npm test             # parser, rendering, key and list tests (synthetic fixtures)
 npm run typecheck
 ```
 
-Node 23.6+ 의 TypeScript 타입 제거 기능으로 `.ts` 를 바로 실행한다. 개발할 때는 빌드 단계가 없다(확장만 `npm run build:ext`).
+`.ts` files run directly with Node.js type stripping, so there is no build step during development. Only the extension needs `npm run build:ext`.
 
-### 실행 파일 만들기
+Project layout:
 
-Node·npm 이 없는 사람도 쓸 수 있게 실행 파일 하나로 묶는다. 빌드할 때만 [Deno](https://deno.com) 가 필요하다(`brew install deno`).
+| Path | What |
+|---|---|
+| `src/cli/main.ts` | Entry point and command-line options |
+| `src/cli/browser.ts` | Default mode: starts and drives the minimized Chrome through Playwright |
+| `src/cli/tui.ts` | Terminal screens: list, detail, photos, help, boss key |
+| `src/cli/parse.ts` | Turns x.com responses into tweets |
+| `src/cli/render.ts`, `width.ts` | Log-line rendering and display-width wrapping |
+| `src/cli/help.ts`, `welcome.ts` | Help and intro pages |
+| `src/cli/bridge.ts`, `extension/` | Extension mode |
+| `scripts/build-bin.sh` | Builds the single executable |
 
-```bash
-npm run build:bin                              # dist/lurkx (이 Mac 의 CPU 용)
-TARGET=x86_64-apple-darwin npm run build:bin   # dist/lurkx-x86_64-apple-darwin (Intel Mac)
-./dist/lurkx                                   # npm run tl 과 같다 (login, --show, --bridge 등도 같음)
-```
+The single executable is built with `deno compile`, which packs the Deno runtime, `src` and `playwright-core` into one file (about 83MB on arm64). No browser is bundled. Node.js SEA was not used because `playwright-core` reads files from its own package folder at runtime, which breaks when it is bundled into a single script; Deno keeps `node_modules` in a virtual file system inside the executable.
 
-- `deno compile` 로 Deno 런타임 + `src` + `playwright-core` 를 한 파일에 넣는다. 개발 의존성은 넣지 않는다 (arm64 약 83MB)
-- 브라우저는 넣지 않는다. 기본 모드와 똑같이 설치된 Google Chrome 을 쓴다
-- Node SEA 를 쓰지 않은 이유: `playwright-core` 가 실행 중에 자기 패키지 폴더의 파일(`package.json` 등)을 읽어서 한 파일로 번들하면 깨진다. Deno 는 `node_modules` 를 실행 파일 안의 가상 파일 시스템으로 넣어 그대로 동작한다
+## Contributing
 
-## 주의
+Bug reports and ideas are welcome in [Issues](https://github.com/sukjuhong/lurkx/issues). Please keep these principles in mind:
 
-- 요청은 진짜 페이지가 보내지만 자동화 도구라는 점에서 X 약관상 회색지대다. 잠김 위험이 0은 아니다.
-- 화면만 위장할 뿐 네트워크상 x.com 접속은 그대로 보인다.
+- **Read-only.** No likes, follows, posts or any other write action.
+- **Let the page make the requests.** Scroll, click and navigate; never build or forge requests, and no detection evasion such as user-agent spoofing or stealth plugins.
+- **Human speed.** Actions that send requests run one at a time, at least 1.5 seconds apart.
+- **Stay unremarkable.** Monochrome only (dim, bold, reverse). No colors, notifications or sounds.
+- **Never attach `.dump/` files** to issues or pull requests. They contain real timelines and account information.
+
+Before opening a pull request, run `npm run typecheck && npm test`.
+
+## License
+
+[MIT](LICENSE)

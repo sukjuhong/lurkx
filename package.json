@@ -2,6 +2,7 @@
   "name": "@sukjuhong/lurkx",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "x.com(트위터) 타임라인을 로그처럼 터미널에 보여주는 읽기 전용 도구 · Twitter/X timeline viewer for the terminal",
   "keywords": [
