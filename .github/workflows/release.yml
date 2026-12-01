@@ -1,0 +1,54 @@
+# 태그(v1.2.3)를 push 하면 macOS 실행 파일 두 개를 빌드해 GitHub Release 에 올린다.
+# 올리는 파일 이름은 install.sh 와 `lurkx update` 가 기대하는 이름과 같아야 한다:
+#   lurkx-aarch64-apple-darwin, lurkx-x86_64-apple-darwin, 그리고 각각의 .sha256
+name: release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Tag matches package.json version
+        run: |
+          version=$(node -p "require('./package.json').version")
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME != package.json v$version"; exit 1; }
+
+      - name: Test
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+
+      - name: Build
+        run: |
+          TARGET=aarch64-apple-darwin npm run build:bin
+          TARGET=x86_64-apple-darwin npm run build:bin
+          cd dist
+          for f in lurkx-aarch64-apple-darwin lurkx-x86_64-apple-darwin; do
+            shasum -a 256 "$f" > "$f.sha256"
+          done
+          ./lurkx-aarch64-apple-darwin --version
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes \
+            dist/lurkx-aarch64-apple-darwin dist/lurkx-aarch64-apple-darwin.sha256 \
+            dist/lurkx-x86_64-apple-darwin dist/lurkx-x86_64-apple-darwin.sha256
