@@ -41,9 +41,6 @@ Windows and Linux are not supported yet. See [#20](https://github.com/sukjuhong/
 
 ### Install script
 
-> [!NOTE]
-> The install script downloads from [GitHub Releases](https://github.com/sukjuhong/lurkx/releases), which will be available with v1.0. Until then, build from source and install the local build (see below).
-
 Paste this into Terminal:
 
 ```bash
@@ -65,12 +62,21 @@ Options are environment variables, for example `curl -fsSL … | LURKX_APP_NAME=
 | `LURKX_APP_DIR` | `~/Applications` | Where to create the app |
 | `LURKX_BIN_DIR` | `~/.local/bin` | Where to put the executable |
 | `LURKX_BINARY` | | Install a local executable instead of downloading one |
+| `LURKX_RELEASES_URL` | `https://github.com/sukjuhong/lurkx/releases` | Download from another releases page, e.g. a fork |
 
 To uninstall (your login session in `~/.local/share/lurkx` is kept; delete it to log out):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/sukjuhong/lurkx/main/install.sh | sh -s -- --uninstall
 ```
+
+### Update
+
+```bash
+lurkx update
+```
+
+Downloads the latest release from [GitHub Releases](https://github.com/sukjuhong/lurkx/releases), checks its SHA-256, and replaces the installed executable. The app picks up the new version by itself, and your login session is kept. lurkx never checks for updates on its own; it only contacts GitHub when you run this command. Running the install script again also updates.
 
 ### From source
 
@@ -108,6 +114,8 @@ lurkx --bridge     extension mode: read from the x.com tab in your everyday Chro
 lurkx --dump       save raw responses to .dump/ (for fixing the parser)
 lurkx --demo       try it with made-up tweets, without Chrome or x.com (npm run dev)
 lurkx --oneline    when piped, put each tweet on one line
+lurkx --version    print the version
+lurkx update       update the installed executable to the latest release
 ```
 
 From source, pass options after `--`, for example `npm run tl -- --show`.
@@ -255,8 +263,16 @@ Project layout:
 | `src/cli/bridge.ts`, `extension/` | Extension mode |
 | `scripts/build-bin.sh` | Builds the single executable |
 | `install.sh` | Installs the executable and the launcher app |
+| `src/cli/update.ts` | `lurkx update` |
+| `.github/workflows/release.yml` | Builds and publishes a release when a version tag is pushed |
 
 The single executable is built with `deno compile`, which packs the Deno runtime, `src` and `playwright-core` into one file (about 83MB on arm64). No browser is bundled. Node.js SEA was not used because `playwright-core` reads files from its own package folder at runtime, which breaks when it is bundled into a single script; Deno keeps `node_modules` in a virtual file system inside the executable.
+
+### Releasing
+
+1. Set the new version in `package.json` (`npm version 1.2.3 --no-git-tag-version`) and in `src/cli/version.ts`. A test checks that they match.
+2. Commit, then push a tag: `git tag v1.2.3 && git push origin v1.2.3`.
+3. [`.github/workflows/release.yml`](.github/workflows/release.yml) checks that the tag matches `package.json`, runs the tests, builds both executables with their `.sha256` files, and publishes the GitHub Release. `install.sh` and `lurkx update` download from there.
 
 ## Contributing
 

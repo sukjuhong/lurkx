@@ -17,12 +17,13 @@
 #   LURKX_BIN_DIR=dir    where to put the executable   (default: ~/.local/bin)
 #   LURKX_APP_DIR=dir    where to create the app       (default: ~/Applications)
 #   LURKX_APP_NAME=name  app name shown in Finder      (default: lurkx)
+#   LURKX_RELEASES_URL=url  releases to download from (default: https://github.com/sukjuhong/lurkx/releases)
 #
 # Uninstall (your login session in ~/.local/share/lurkx is kept):
 #   curl -fsSL https://raw.githubusercontent.com/sukjuhong/lurkx/main/install.sh | sh -s -- --uninstall
 set -eu
 
-REPO=sukjuhong/lurkx
+RELEASES_URL=${LURKX_RELEASES_URL:-https://github.com/sukjuhong/lurkx/releases}
 BUNDLE_ID=io.github.sukjuhong.lurkx
 BIN_DIR=${LURKX_BIN_DIR:-$HOME/.local/bin}
 APP_DIR=${LURKX_APP_DIR:-$HOME/Applications}
@@ -66,7 +67,7 @@ else
     x86_64) target=x86_64-apple-darwin ;;
     *) die "unsupported CPU: $(uname -m)" ;;
   esac
-  url=https://github.com/$REPO/releases/latest/download/lurkx-$target
+  url=$RELEASES_URL/latest/download/lurkx-$target
   say "downloading $url"
   curl -fL --progress-bar -o "$tmp/lurkx" "$url" || die 'download failed (is there a release yet?)'
   curl -fsSL -o "$tmp/lurkx.sha256" "$url.sha256" || die 'checksum download failed'

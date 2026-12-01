@@ -6,12 +6,16 @@
 //   --oneline                   스트림 출력에서 트윗 하나를 한 줄로 (원문 줄바꿈은 ⏎)
 //   --dump                      받은 원본 응답을 .dump/ 에 저장 (파서 디버깅용, 커밋 금지)
 //   --demo                      개발 모드: Chrome·x.com 없이 합성 데이터로 띄우기 (npm run dev)
+//   --version                   버전
+//   update                      설치한 실행 파일을 GitHub Releases 의 최신 버전으로 바꾸기
 // 출력이 터미널이면 화면을 직접 그리고(tui.ts, 키는 README 참고), 파이프로 보내면 로그 줄로 흘려 쓴다(feed.ts).
 import { startBridge } from './bridge.ts';
 import { login, NotLoggedInError, watch, type Sink, type Watcher } from './browser.ts';
 import { demoWatcher } from './demo.ts';
 import { createFeed } from './feed.ts';
 import { migrateDataDir } from './paths.ts';
+import { isCompiledBinary, update } from './update.ts';
+import { VERSION } from './version.ts';
 import { Tui } from './tui.ts';
 
 const args = process.argv.slice(2);
@@ -64,6 +68,12 @@ async function connect(sink: Sink): Promise<Watcher> {
 }
 
 async function main(): Promise<void> {
+  if (args.includes('--version') || args.includes('-v')) return void console.log(`lurkx ${VERSION}`);
+  if (args[0] === 'update') {
+    if (!isCompiledBinary()) throw new Error('update works for the installed executable. From source, run: git pull && npm install');
+    await update();
+    return;
+  }
   // 개발 모드는 데이터 폴더(로그인 프로필·첫 실행 기록)를 건드리지 않는다
   if (!demo) migrateDataDir();
   if (args[0] === 'login') return login(feed);
