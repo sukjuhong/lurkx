@@ -35,6 +35,8 @@ lurkx opens x.com in a minimized Google Chrome, reads the responses the page rec
 - An X account
 - To run from source: Node.js 23.6 or later
 
+Windows and Linux are not supported yet. See [#20](https://github.com/sukjuhong/lurkx/issues/20) for what a Windows version would need.
+
 ## Install
 
 ### Install script
