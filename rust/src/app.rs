@@ -1,7 +1,7 @@
 //! 터미널 화면의 상태와 키 처리. less·tig 처럼 대체 화면(alternate screen)을 통째로 그린다.
 //!   feed    — 트윗 목록. j/k 로 고르고 Enter 로 상세
 //!   detail  — 트윗 하나를 로그 이벤트처럼 펼쳐 보기 + 답글
-//!   photo   — 첨부 보기 (이미지 그리기는 아직 옮기지 않았다)
+//!   photo   — 첨부 사진을 터미널에 그리기 (지원하는 터미널만)
 //!   welcome — 첫 실행 안내 (계정 잠김 위험·기본 키). Enter 로 확인하면 다시 안 나온다
 //!   boss    — 어느 화면에서든 b/Esc: 가짜 서버 로그. 다시 누르면 하던 화면으로
 //! 색은 쓰지 않고 흐리게/굵게/반전/밑줄만 쓴다.
@@ -19,9 +19,12 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::boss::fake_log_line;
 use crate::help::{HelpSection, help_view};
+use crate::image::{ImageProtocol, fit_cells, image_url};
 use crate::keys::{hint_key_at, parse_click};
 use crate::parse::{parse_conversation, parse_timeline};
-use crate::render::{DetailView, Replies, clean_text, detail_view, format_timestamp, now_ms, tweet_block};
+use crate::render::{
+    DetailView, Replies, clean_text, detail_view, format_timestamp, now_ms, parse_thumb_mark, tweet_block,
+};
 use crate::rng::Rng;
 use crate::search::{find_match, highlight, match_position};
 use crate::store::Timeline;
@@ -107,6 +110,7 @@ struct DetailFrame {
     id: String,
     scroll: i64,
     selected: Option<usize>,
+    thumbs: bool,
 }
 
 /// 어느 목록인지 (홈 탭 또는 사람)
@@ -155,7 +159,26 @@ struct Input {
 pub struct Screen {
     pub lines: Vec<Line<'static>>,
     pub status: Option<Line<'static>>,
+    /// 글자를 그린 뒤 그 위에 그릴 이미지 (그리기는 main 이 한다: 받아 오기·터미널 출력)
+    pub images: Vec<ImageSpot>,
 }
+
+/// 화면의 row·col 칸에서 시작해 cols x rows 칸에 그릴 이미지
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageSpot {
+    pub url: String,
+    pub row: u16,
+    pub col: u16,
+    pub cols: u16,
+    pub rows: u16,
+    /// 받지 못하면 상태 표시줄에 알린다 (미리보기는 조용히 넘어간다)
+    pub report_errors: bool,
+}
+
+/// 상세의 첨부 미리보기 크기
+pub const THUMB_MAX_COLS: u16 = 24;
+pub const THUMB_ROWS: usize = 8;
+pub const THUMB_INDENT: u16 = 4;
 
 pub struct Options {
     pub dump: bool,
@@ -176,6 +199,8 @@ pub struct App {
     pub dirty: bool,
     /// 브라우저로 열기 (테스트에서는 바꿔 끼운다)
     pub open_url: fn(&str) -> bool,
+    /// 이 터미널이 이미지를 그리는 방식 (main 이 정한다)
+    pub image: ImageProtocol,
 
     for_you: Timeline,
     following: Timeline,
@@ -198,6 +223,8 @@ pub struct App {
     detail_stack: Vec<DetailFrame>,
     photos: Vec<Media>,
     photo_index: usize,
+    /// 상세에서 첨부 미리보기를 펼쳤는지 (p)
+    thumbs: bool,
     /// ? 도움말: 닫으면 돌아갈 화면과 스크롤 위치
     help_return: Mode,
     help_scroll: i64,
@@ -255,6 +282,7 @@ impl App {
             quit: false,
             dirty: true,
             open_url: open_in_browser,
+            image: ImageProtocol::None,
             for_you: Timeline::default(),
             following: Timeline::default(),
             tab: None,
@@ -272,6 +300,7 @@ impl App {
             detail_stack: vec![],
             photos: vec![],
             photo_index: 0,
+            thumbs: false,
             help_return: Mode::Feed,
             help_scroll: 0,
             welcome_scroll: 0,
@@ -338,6 +367,7 @@ impl App {
             }
             Event::System { message, level } => self.system(&message, level),
             Event::Done(result) => self.on_done(result),
+            Event::Notice(lines) => self.notice(lines),
         }
     }
 
@@ -653,7 +683,11 @@ impl App {
 
     fn detail_view(&self) -> Option<DetailView> {
         let d = self.current_detail()?;
-        Some(detail_view(&d.tweet, self.cols as usize, &d.replies, &d.parents, 0))
+        Some(detail_view(&d.tweet, self.cols as usize, &d.replies, &d.parents, self.thumb_rows()))
+    }
+
+    fn thumb_rows(&self) -> usize {
+        if self.thumbs && self.image != ImageProtocol::None { THUMB_ROWS } else { 0 }
     }
 
     /// 상세 화면에서 고른 답글·상위 트윗으로 들어간다: 지금 화면을 스택에 쌓는다
@@ -661,7 +695,8 @@ impl App {
         let Some(id) = self.detail.clone() else { return };
         let picked = self.detail_view().and_then(|v| Some(v.blocks.get(self.detail_selected?)?.tweet.clone()));
         let Some(tweet) = picked else { return self.system("select a reply with ] / [ first", "INFO ") };
-        self.detail_stack.push(DetailFrame { id, scroll: self.detail_scroll, selected: self.detail_selected });
+        let frame = DetailFrame { id, scroll: self.detail_scroll, selected: self.detail_selected, thumbs: self.thumbs };
+        self.detail_stack.push(frame);
         self.show_detail(tweet);
     }
 
@@ -673,6 +708,7 @@ impl App {
                 self.detail = Some(frame.id);
                 self.detail_scroll = frame.scroll;
                 self.detail_selected = frame.selected;
+                self.thumbs = frame.thumbs;
             }
         }
     }
@@ -705,6 +741,7 @@ impl App {
         self.mode = Mode::Detail;
         self.detail_scroll = 0;
         self.detail_selected = None;
+        self.thumbs = false;
         let stale = self.details.get(&t.id).is_none_or(|d| d.replies == Replies::Failed);
         if stale {
             self.details.insert(t.id.clone(), Detail { tweet: t.clone(), parents: vec![], replies: Replies::Loading });
@@ -725,12 +762,26 @@ impl App {
         })
     }
 
-    /// p: 첨부 아래 미리보기. 이미지 그리기는 아직 옮기지 않았다
+    /// p: 첨부 아래에 미리보기를 펼치거나 접는다. 펼칠 때 첨부가 화면 밖이면 그 위치로 스크롤한다
     fn toggle_thumbs(&mut self) {
         if self.all_media().is_empty() {
             return self.system("no attachments", "INFO ");
         }
-        self.system("can't draw images yet — o: open in browser", "INFO ");
+        if self.image == ImageProtocol::None {
+            return self.system("this terminal can't draw images — o: open in browser", "INFO ");
+        }
+        self.thumbs = !self.thumbs;
+        if self.thumbs
+            && let Some(view) = self.detail_view()
+            && let Some(first) = view.lines.iter().position(|l| parse_thumb_mark(l).is_some())
+        {
+            // 첨부 줄(미리보기 바로 위)부터 미리보기 끝까지 보이게
+            let (first, height) = (first as i64, self.list_height() as i64);
+            if first - 1 < self.detail_scroll || first + THUMB_ROWS as i64 > self.detail_scroll + height {
+                self.detail_scroll = (first - 2).max(0);
+            }
+        }
+        self.dirty = true;
     }
 
     fn open_photos(&mut self) {
@@ -1109,7 +1160,7 @@ impl App {
             let width = self.cols as usize;
             let skip = self.boss_lines.len().saturating_sub(self.rows as usize);
             let lines = self.boss_lines[skip..].iter().map(|l| Line::raw(truncate_width(l, width))).collect();
-            return Screen { lines, status: None };
+            return Screen { lines, status: None, images: vec![] };
         }
         match self.mode {
             Mode::Photo => self.view_photo(),
@@ -1238,12 +1289,12 @@ impl App {
                 self.status_line(&left, right)
             }
         };
-        Screen { lines, status: Some(status) }
+        Screen { lines, status: Some(status), images: vec![] }
     }
 
     fn view_detail(&mut self) -> Screen {
-        let Some(view) = self.detail_view() else { return Screen { lines: vec![], status: None } };
-        let Some(d) = self.current_detail() else { return Screen { lines: vec![], status: None } };
+        let Some(view) = self.detail_view() else { return Screen { lines: vec![], status: None, images: vec![] } };
+        let Some(d) = self.current_detail() else { return Screen { lines: vec![], status: None, images: vec![] } };
         let (id, has_media) = (
             d.tweet.id.clone(),
             !d.tweet.media.is_empty() || d.tweet.quoted.as_ref().is_some_and(|q| !q.media.is_empty()),
@@ -1254,12 +1305,41 @@ impl App {
         let selected_line = self.detail_selected.and_then(|i| view.blocks.get(i)).map(|b| b.line);
         self.detail_scroll = self.detail_scroll.clamp(0, (all.len() as i64 - height as i64).max(0));
         let scroll = self.detail_scroll as usize;
+        let media = self.all_media();
+        let mut images = vec![];
         let lines = all
             .iter()
             .enumerate()
             .skip(scroll)
             .take(height)
             .map(|(n, l)| {
+                // 썸네일 자리: 화면 안에 통째로 들어오는 것만 그린다 (iterm 방식은 이미지를 잘라 그릴 수 없다)
+                if let Some((index, row)) = parse_thumb_mark(l) {
+                    let i = n - scroll;
+                    if i >= row && i - row + THUMB_ROWS <= height {
+                        if row == 0
+                            && let Some(m) = media.get(index)
+                        {
+                            let (cols, rows) = fit_cells(m.width, m.height, THUMB_MAX_COLS, THUMB_ROWS as u16);
+                            let url = image_url(m, self.image, "240x240");
+                            images.push(ImageSpot {
+                                url,
+                                row: i as u16,
+                                col: THUMB_INDENT,
+                                cols,
+                                rows,
+                                report_errors: false,
+                            });
+                        }
+                        return Line::raw("");
+                    }
+                    // 걸쳐 있으면 처음 보이는 줄에만 안내
+                    return if i == 0 || row == 0 {
+                        Line::from(dim(format!("{}[preview — scroll to show]", " ".repeat(THUMB_INDENT as usize))))
+                    } else {
+                        Line::raw("")
+                    };
+                }
                 if Some(n) == selected_line {
                     return Line::from(reverse(pad_width(l, width)));
                 }
@@ -1272,7 +1352,11 @@ impl App {
             })
             .collect();
         let end = all.len().min(scroll + height);
-        let photos = if has_media { "P:photos " } else { "" };
+        let photos = match (has_media, self.thumbs) {
+            (false, _) => "",
+            (true, false) => "p:show photos ",
+            (true, true) => "p:hide photos ",
+        };
         let hints = format!("j/k ]/[ {photos}q:back ?:help ");
         let depth = if self.detail_stack.is_empty() {
             String::new()
@@ -1281,7 +1365,7 @@ impl App {
         };
         let left = format!(" event {id}{depth} {end}/{} — {}{}", all.len(), self.busy_mark(), self.status);
         let status = self.status_line(&left, &hints);
-        Screen { lines, status: Some(status) }
+        Screen { lines, status: Some(status), images }
     }
 
     fn view_scrolled(
@@ -1317,7 +1401,7 @@ impl App {
         });
         self.help_scroll = scroll;
         let status = self.status_line(&format!(" Manual page feed-worker(1) line {end}/{total}"), "j/k q:close ");
-        Screen { lines, status: Some(status) }
+        Screen { lines, status: Some(status), images: vec![] }
     }
 
     fn view_welcome(&mut self) -> Screen {
@@ -1328,11 +1412,13 @@ impl App {
         self.welcome_scroll = scroll;
         let status =
             self.status_line(&format!(" Manual page feed-worker(7) line {end}/{total}"), "enter:continue q:quit ");
-        Screen { lines, status: Some(status) }
+        Screen { lines, status: Some(status), images: vec![] }
     }
 
     fn view_photo(&mut self) -> Screen {
-        let Some(m) = self.photos.get(self.photo_index).cloned() else { return Screen { lines: vec![], status: None } };
+        let Some(m) = self.photos.get(self.photo_index).cloned() else {
+            return Screen { lines: vec![], status: None, images: vec![] };
+        };
         let kind = match m.kind {
             MediaType::Photo => "photo",
             MediaType::Video => "video",
@@ -1341,11 +1427,23 @@ impl App {
         let extra = if m.kind == MediaType::Photo { "" } else { " (thumbnail, o: play in browser)" };
         let label = format!("{kind} {}/{}{extra}", self.photo_index + 1, self.photos.len());
         let status = self.status_line(&format!(" attachment {label}"), "h/l q:back ?:help ");
-        let lines = ["can't draw images here yet", "", &m.link, "", "press o to open in the browser"]
+        if self.image == ImageProtocol::None {
+            let lines = [
+                "this terminal can't draw images (TL_IMAGE=iterm|kitty to force)",
+                "",
+                &m.link,
+                "",
+                "press o to open in the browser",
+            ]
             .into_iter()
             .map(|l| Line::raw(l.to_owned()))
             .collect();
-        Screen { lines, status: Some(status) }
+            return Screen { lines, status: Some(status), images: vec![] };
+        }
+        let (cols, rows) = fit_cells(m.width, m.height, self.cols, self.list_height() as u16);
+        let url = image_url(&m, self.image, "medium");
+        let spot = ImageSpot { url, row: 0, col: 0, cols, rows, report_errors: true };
+        Screen { lines: vec![Line::from(dim("loading image…"))], status: Some(status), images: vec![spot] }
     }
 }
 

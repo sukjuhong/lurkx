@@ -1,19 +1,24 @@
 //! lurkx — x.com 홈 타임라인을 로그처럼 보여준다.
+//!   lurkx               최소화된 Chrome 으로 타임라인 보기 (기본, 터미널 화면)
+//!   lurkx login         로그인 창 띄우기 (계정을 바꿀 때. 처음 실행하면 로그인이 안 되어 있을 때 자동으로 뜬다)
+//!   lurkx --show        브라우저 창을 최소화하지 않고 보기 (디버깅)
 //!   lurkx --demo        개발 모드: Chrome·x.com 없이 합성 데이터로 띄우기
 //!   lurkx --version     버전
 //!   --oneline           스트림 출력에서 트윗 하나를 한 줄로 (원문 줄바꿈은 ⏎)
 //!   --dump              받은 원본 응답을 .dump/ 에 저장 (파서 디버깅용, 커밋 금지)
 //! 출력이 터미널이면 화면을 직접 그리고(app.rs), 파이프로 보내면 로그 줄로 흘려 쓴다(feed.rs).
-//! 실제 x.com 연결(브라우저)·login·update 는 아직 TS 버전에만 있다 (#27 3·4단계).
+//! update·--bridge 는 아직 TS 버전에만 있다 (#27 4단계).
 use std::io::{IsTerminal, Read, Write};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use lurkx::app::{App, Options, idle_seconds};
+use lurkx::browser::{BrowserBackend, BrowserConfig};
 use lurkx::demo::DemoBackend;
 use lurkx::feed::Feed;
+use lurkx::image::{Painter, clear_images, detect_image_protocol, fetch_image};
 use lurkx::keys::parse_keys;
-use lurkx::paths::data_dir;
+use lurkx::paths::{data_dir, migrate_data_dir};
 use lurkx::watcher::{Command, Event, serve};
 use lurkx::welcome::welcome_seen;
 use ratatui::Terminal;
@@ -21,18 +26,20 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::terminal;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::task::JoinHandle;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// 데모 응답이 오는 데 걸리는 시간 (실제 x.com 흉내)
 const DEMO_DELAY: Duration = Duration::from_millis(600);
 const DEMO_SEED: u32 = 1;
-const NOT_PORTED: &str =
-    "connecting to x.com is not ported to Rust yet (#27) — run with --demo, or use the TypeScript version";
+/// 끝낼 때 브라우저가 정상 종료(세션 저장)하기를 기다리는 시간. 넘으면 강제로 끝낸다
+const CLOSE_WAIT: Duration = Duration::from_secs(10);
 
 struct Args {
     demo: bool,
     dump: bool,
     oneline: bool,
+    show: bool,
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -43,16 +50,12 @@ async fn main() -> ExitCode {
         println!("lurkx {VERSION}");
         return ExitCode::SUCCESS;
     }
-    if let Some(command @ ("update" | "login")) = raw.first().map(String::as_str) {
-        eprintln!("lurkx {command}: not ported to Rust yet (#27) — use the TypeScript version");
+    if raw.first().is_some_and(|c| c == "update") || has("--bridge") {
+        eprintln!("lurkx: update and --bridge are not ported to Rust yet (#27) — use the TypeScript version");
         return ExitCode::FAILURE;
     }
-    let args = Args { demo: has("--demo"), dump: has("--dump"), oneline: has("--oneline") };
-    let result = if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
-        run_tui(&args).await
-    } else {
-        run_stream(&args).await
-    };
+    let args = Args { demo: has("--demo"), dump: has("--dump"), oneline: has("--oneline"), show: has("--show") };
+    let result = run(&args, raw.first().is_some_and(|c| c == "login")).await;
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -62,14 +65,44 @@ async fn main() -> ExitCode {
     }
 }
 
-/// x.com 쪽을 띄운다 (지금은 데모만). 띄우지 못하면 false
-fn start_backend(demo: bool, commands: UnboundedReceiver<Command>, events: UnboundedSender<Event>) -> bool {
-    if !demo {
-        return false;
+async fn run(args: &Args, login: bool) -> Result<(), String> {
+    // 개발 모드는 데이터 폴더(로그인 프로필·첫 실행 기록)를 건드리지 않는다
+    if !args.demo {
+        migrate_data_dir()?;
     }
-    let backend = DemoBackend::new(DEMO_SEED, DEMO_DELAY, events.clone());
-    tokio::spawn(serve(backend, commands, events));
-    true
+    if login {
+        let feed = Feed::new(std::io::stdout().is_terminal(), false, 100);
+        return lurkx::browser::login(&BrowserConfig::from_env(false), |m| println!("{}", feed.system(&m, "INFO ")))
+            .await;
+    }
+    if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+        run_tui(args).await
+    } else {
+        run_stream(args).await
+    }
+}
+
+/// x.com 쪽(최소화된 Chrome, 또는 데모)을 띄운다
+fn start_backend(args: &Args, commands: UnboundedReceiver<Command>, events: UnboundedSender<Event>) -> JoinHandle<()> {
+    if args.demo {
+        let backend = DemoBackend::new(DEMO_SEED, DEMO_DELAY, events.clone());
+        tokio::spawn(serve(backend, commands, events))
+    } else {
+        let backend = BrowserBackend::new(BrowserConfig::from_env(args.show), events.clone());
+        tokio::spawn(serve(backend, commands, events))
+    }
+}
+
+/// 명령 채널이 닫힌 뒤 브라우저가 정상 종료하기를 잠깐 기다린다.
+/// 아직 연결 전(로그인 창을 기다리는 중 등)이면 기다리지 않는다: 런타임이 끝나며 Chrome 도 끝낸다(kill_on_drop)
+async fn finish(backend: Option<JoinHandle<()>>, connected: bool) {
+    if let Some(handle) = backend {
+        if connected {
+            let _ = tokio::time::timeout(CLOSE_WAIT, handle).await;
+        } else {
+            handle.abort();
+        }
+    }
 }
 
 /// 파이프로 출력할 때: 받는 대로 로그 줄로 흘려 쓴다. Ctrl+C 로 끝낸다
@@ -77,31 +110,49 @@ async fn run_stream(args: &Args) -> Result<(), String> {
     let style = std::io::stdout().is_terminal();
     let width = terminal::size().map_or(100, |(w, _)| w as usize);
     let mut feed = Feed::new(style, args.oneline, width);
-    let (_commands, commands_rx) = unbounded_channel();
+    let (commands, commands_rx) = unbounded_channel::<Command>();
     let (events, mut events_rx) = unbounded_channel();
     let mut out = std::io::stdout();
     // 받는 쪽이 닫히면(| head 등) 끝낸다
     let mut print = |lines: &[String]| lines.iter().try_for_each(|l| writeln!(out, "{l}")).is_ok();
     print(&[feed.system("starting feed worker", "INFO ")]);
-    if !start_backend(args.demo, commands_rx, events) {
-        return Err(NOT_PORTED.into());
-    }
+    let backend = start_backend(args, commands_rx, events);
     let mut interrupt = signal(SignalKind::interrupt()).map_err(|e| e.to_string())?;
+    let mut terminate = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;
+    let mut connected = false;
     loop {
         let written = tokio::select! {
             event = events_rx.recv() => match event {
-                Some(Event::Connected(_)) => print(&[feed.system("connected", "INFO ")]),
+                Some(Event::Connected(_)) => {
+                    connected = true;
+                    print(&[feed.system("connected", "INFO ")])
+                }
                 Some(Event::Home { body, .. } | Event::Profile { body, .. }) => print(&feed.ingest(&body)),
                 Some(Event::System { message, level }) => print(&[feed.system(&message, level)]),
-                Some(Event::Done(_)) => true,
-                None => return Ok(()),
+                Some(Event::Notice(Some(lines))) => print(&lines.iter().map(|l| feed.system(l, "INFO ")).collect::<Vec<_>>()),
+                Some(Event::Notice(None) | Event::Done(_)) => true,
+                None => break,
             },
-            _ = interrupt.recv() => return Ok(()),
+            _ = interrupt.recv() => break,
+            _ = terminate.recv() => break,
         };
         if !written {
-            return Ok(());
+            break;
         }
     }
+    drop(commands);
+    finish(Some(backend), connected).await;
+    Ok(())
+}
+
+/// 화면 그리기(ratatui) 밖에서 터미널에 직접 쓴다 (이미지)
+fn write_out(text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(text.as_bytes());
+    let _ = out.flush();
 }
 
 /// 대체 화면·raw 모드를 켜고, 끝날 때(패닉 포함) 되돌린다
@@ -176,35 +227,50 @@ async fn run_tui(args: &Args) -> Result<(), String> {
     let (commands, commands_rx) = unbounded_channel();
     let (events, mut events_rx) = unbounded_channel();
     let (keys_tx, mut keys_rx) = unbounded_channel();
+    let (images_tx, mut images_rx) = unbounded_channel::<(String, Result<Vec<u8>, String>)>();
     let mut commands_rx = Some(commands_rx);
+    let mut backend = None;
+    let mut connected = false;
 
     let _guard = TerminalGuard::enter().map_err(|e| e.to_string())?;
     let mut terminal = Terminal::new(CrosstermBackend::new(std::io::stdout())).map_err(|e| e.to_string())?;
     let size = terminal.size().map_err(|e| e.to_string())?;
     let mut app = App::new(options, commands, size.width, size.height);
+    let protocol = detect_image_protocol(|k| std::env::var(k).ok());
+    app.image = protocol;
+    let mut painter = Painter::new(protocol);
+    let mut resized = false;
     spawn_stdin_reader(keys_tx);
     let mut resize = signal(SignalKind::window_change()).map_err(|e| e.to_string())?;
     let mut term = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;
     let mut hangup = signal(SignalKind::hangup()).map_err(|e| e.to_string())?;
 
-    loop {
-        // 첫 실행 안내를 확인한 뒤에 연결한다
+    let result = loop {
+        // 첫 실행 안내를 확인한 뒤에 연결한다 (로그인 창이 뜨기 전에 위험 안내를 먼저 읽게)
         if app.ready()
             && let Some(rx) = commands_rx.take()
-            && !start_backend(args.demo, rx, events.clone())
         {
-            app.notice(Some(vec![NOT_PORTED.into()]));
+            backend = Some(start_backend(args, rx, events.clone()));
         }
         if app.quit {
-            return Ok(());
+            break Ok(());
         }
         if app.dirty {
             app.dirty = false;
-            terminal
+            if let Ok(size) = terminal.size() {
+                (app.cols, app.rows) = (size.width, size.height);
+            }
+            let screen = app.view();
+            // 이미지 자리가 바뀌면 그려 둔 이미지를 지우고 화면을 통째로 다시 그린다
+            if let Some(clear) = painter.before_draw(&screen.images, std::mem::take(&mut resized), Instant::now()) {
+                write_out(clear);
+                if let Err(e) = terminal.clear() {
+                    break Err(e.to_string());
+                }
+            }
+            let drawn = terminal
                 .draw(|frame| {
                     let area = frame.area();
-                    (app.cols, app.rows) = (area.width, area.height);
-                    let screen = app.view();
                     let buf = frame.buffer_mut();
                     let status_row = screen.status.is_some().then(|| area.height.saturating_sub(1));
                     let body_rows = status_row.unwrap_or(area.height) as usize;
@@ -215,10 +281,32 @@ async fn run_tui(args: &Args) -> Result<(), String> {
                         buf.set_line(0, row, status, area.width);
                     }
                 })
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| e.to_string());
+            if let Err(e) = drawn {
+                break Err(e);
+            }
         }
         let deadline = app.next_deadline().unwrap_or_else(|| Instant::now() + Duration::from_secs(3600));
+        let paint_at = painter.due.unwrap_or(deadline);
         tokio::select! {
+            () = tokio::time::sleep_until(paint_at.into()), if painter.due.is_some() => {
+                let (out, fetch) = painter.paint_due();
+                write_out(&out);
+                for url in fetch {
+                    let tx = images_tx.clone();
+                    tokio::spawn(async move {
+                        let result = fetch_image(&url).await;
+                        let _ = tx.send((url, result));
+                    });
+                }
+            }
+            Some((url, result)) = images_rx.recv() => {
+                let (out, error) = painter.loaded(&url, result);
+                write_out(&out);
+                if let Some(message) = error {
+                    app.system(&message, "WARN ");
+                }
+            }
             Some(keys) = keys_rx.recv() => {
                 for key in keys {
                     app.on_key(&key);
@@ -227,16 +315,23 @@ async fn run_tui(args: &Args) -> Result<(), String> {
                     }
                 }
             }
-            Some(event) = events_rx.recv() => app.on_event(event),
+            Some(event) = events_rx.recv() => {
+                connected |= matches!(event, Event::Connected(_));
+                app.on_event(event);
+            }
             _ = resize.recv() => {
-                if let Ok(size) = terminal.size() {
-                    (app.cols, app.rows) = (size.width, size.height);
-                }
+                resized = true;
                 app.dirty = true;
             }
-            _ = term.recv() => return Ok(()),
-            _ = hangup.recv() => return Ok(()),
+            _ = term.recv() => break Ok(()),
+            _ = hangup.recv() => break Ok(()),
             () = tokio::time::sleep_until(deadline.into()) => app.on_tick(Instant::now()),
         }
-    }
+    };
+    // 화면을 먼저 되돌리고 브라우저를 닫는다 (명령 채널은 app 과 함께 닫힌다)
+    write_out(clear_images(protocol));
+    drop(_guard);
+    drop(app);
+    finish(backend, connected).await;
+    result
 }

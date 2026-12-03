@@ -84,6 +84,8 @@ pub enum Event {
         level: &'static str,
     },
     Done(Result<Outcome, String>),
+    /// 화면 가운데 안내를 띄운다 (로그인 창을 기다리는 동안). None 이면 지운다
+    Notice(Option<Vec<String>>),
 }
 
 /// x.com 쪽 구현 (데모, CDP 브라우저)
@@ -91,9 +93,13 @@ pub trait Backend: Send + 'static {
     /// 연결 직후 (첫 페이지가 오기 시작한다). 지금 선택된 탭을 알면 돌려준다
     fn start(&mut self) -> impl Future<Output = Result<Option<HomeTab>, String>> + Send;
     fn handle(&mut self, command: Command) -> impl Future<Output = Result<Outcome, String>> + Send;
+    /// 끝낼 때 (브라우저를 정상 종료해 세션을 저장한다)
+    fn close(&mut self) -> impl Future<Output = ()> + Send {
+        async {}
+    }
 }
 
-/// Command 를 하나씩 처리한다. 화면이 닫히면(채널이 끊기면) 끝난다
+/// Command 를 하나씩 처리한다. 화면이 닫히면(채널이 끊기면) 정리하고 끝난다
 pub async fn serve<B: Backend>(
     mut backend: B,
     mut commands: UnboundedReceiver<Command>,
@@ -105,6 +111,7 @@ pub async fn serve<B: Backend>(
         }
         Err(message) => {
             let _ = events.send(Event::System { message, level: "ERROR" });
+            backend.close().await;
             return;
         }
     }
@@ -114,4 +121,5 @@ pub async fn serve<B: Backend>(
             break;
         }
     }
+    backend.close().await;
 }

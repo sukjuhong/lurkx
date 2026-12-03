@@ -2,9 +2,12 @@
 //! TypeScript 버전(../src)을 옮기는 중이다 (#27).
 pub mod app;
 pub mod boss;
+pub mod browser;
+pub mod cdp;
 pub mod demo;
 pub mod feed;
 pub mod help;
+pub mod image;
 pub mod keys;
 pub mod parse;
 pub mod paths;

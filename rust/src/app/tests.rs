@@ -310,3 +310,96 @@ fn detail_key_split() {
     assert_eq!(split_key("message:"), None);
     assert_eq!(split_key("    body"), None);
 }
+
+/// 사진 두 장 달린 트윗의 상세를 연 상태
+fn detail_with_photos(image: ImageProtocol) -> App {
+    let (mut app, _rx, _data) = connected();
+    app.image = image;
+    let mut t = crate::render::tests::tweet("900", "alice", "two photos");
+    t.media = ["A", "B"]
+        .iter()
+        .map(|n| Media {
+            kind: MediaType::Photo,
+            url: format!("https://pbs.twimg.com/media/{n}.jpg"),
+            link: format!("https://x.com/alice/status/900/photo/{n}"),
+            width: Some(1200),
+            height: Some(600),
+        })
+        .collect();
+    t.media_count = 2;
+    app.open_detail(t);
+    app
+}
+
+#[test]
+fn thumbnails_toggle_and_mark_spots() {
+    let mut app = detail_with_photos(ImageProtocol::Iterm);
+    // 두 장이 다 보이게 길게
+    app.rows = 60;
+    let s = app.view();
+    assert!(s.images.is_empty());
+    assert!(text(s.status.as_ref().unwrap()).contains("p:show photos"));
+
+    keys(&mut app, &["p"]);
+    let s = app.view();
+    assert!(text(s.status.as_ref().unwrap()).contains("p:hide photos"));
+    // 가로로 긴 사진 (1200x600): 24칸 x 6줄, 들여쓰기 4칸, 두 번째는 첫 번째 아래
+    let urls: Vec<_> = s.images.iter().map(|i| (i.url.as_str(), i.col, i.cols, i.rows, i.report_errors)).collect();
+    assert_eq!(
+        urls,
+        [
+            ("https://pbs.twimg.com/media/A?format=jpg&name=240x240", THUMB_INDENT, 24, 6, false),
+            ("https://pbs.twimg.com/media/B?format=jpg&name=240x240", THUMB_INDENT, 24, 6, false),
+        ]
+    );
+    assert!(s.images[1].row >= s.images[0].row + THUMB_ROWS as u16);
+    // 미리보기 자리는 빈 줄
+    assert!(s.lines[s.images[0].row as usize].spans.iter().all(|sp| sp.content.is_empty()));
+
+    keys(&mut app, &["p"]);
+    assert!(app.view().images.is_empty());
+}
+
+#[test]
+fn thumbnail_cut_by_screen_edge_shows_hint() {
+    let mut app = detail_with_photos(ImageProtocol::Kitty);
+    app.rows = 10;
+    keys(&mut app, &["p"]);
+    let (lines, _) = screen_text(&mut app);
+    let s = app.view();
+    // 화면 안에 통째로 들어오는 것만 그린다
+    for spot in &s.images {
+        assert!(spot.row as usize + THUMB_ROWS <= app.list_height());
+        assert!(spot.url.contains("format=png"));
+    }
+    assert!(lines.iter().any(|l| l.contains("[preview — scroll to show]")) || s.images.len() == 2, "{lines:?}");
+}
+
+#[test]
+fn thumbnails_need_an_image_terminal() {
+    let mut app = detail_with_photos(ImageProtocol::None);
+    keys(&mut app, &["p"]);
+    assert!(app.view().images.is_empty());
+    assert!(screen_text(&mut app).1.contains("this terminal can't draw images"));
+}
+
+#[test]
+fn photo_screen_draws_full_size_image() {
+    let mut app = detail_with_photos(ImageProtocol::Iterm);
+    keys(&mut app, &["P"]);
+    let s = app.view();
+    assert_eq!(text(&s.lines[0]), "loading image…");
+    let spot = &s.images[0];
+    assert_eq!(spot.url, "https://pbs.twimg.com/media/A?format=jpg&name=medium");
+    assert_eq!((spot.row, spot.col, spot.report_errors), (0, 0, true));
+    // 160x23 안에 2:1 사진 (칸은 세로가 2배라 줄 수 = 칸 수 / 4) → 160칸이면 40줄이라 세로 23줄에 맞춰 92칸
+    assert_eq!((spot.cols, spot.rows), (92, 23));
+    keys(&mut app, &["l"]);
+    assert!(app.view().images[0].url.contains("/B?"));
+
+    let mut app = detail_with_photos(ImageProtocol::None);
+    keys(&mut app, &["P"]);
+    let s = app.view();
+    assert!(s.images.is_empty());
+    assert!(text(&s.lines[0]).contains("can't draw images"));
+}
