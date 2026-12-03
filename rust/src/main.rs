@@ -319,7 +319,11 @@ async fn run_tui(args: &Args) -> Result<(), String> {
             // 이미지 자리가 바뀌면 그려 둔 이미지를 지우고 화면을 통째로 다시 그린다
             if let Some(clear) = painter.before_draw(&screen.images, std::mem::take(&mut resized), Instant::now()) {
                 write_out(clear);
-                if let Err(e) = terminal.clear() {
+                // terminal.clear() 는 쓰지 않는다: 지우기 전에 커서 위치를 터미널에 물어보는데(ESC[6n),
+                // 그 대답은 stdin 을 읽는 스레드가 먼저 가져가 버려 시간 초과로 끝난다.
+                // 같은 크기로 resize 하면 커서를 묻지 않고 화면을 지우고 다음 그리기에서 전부 다시 그린다
+                let area = ratatui::layout::Rect::new(0, 0, app.cols, app.rows);
+                if let Err(e) = terminal.resize(area) {
                     break Err(e.to_string());
                 }
             }
