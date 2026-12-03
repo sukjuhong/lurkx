@@ -87,7 +87,7 @@ npm install
 npm run tl
 ```
 
-To get the double-clickable app from source, build the executable and install it. Building needs [Deno](https://deno.com) (`brew install deno`); running it does not.
+To get the double-clickable app from source, build the executable and install it. Building needs [Rust](https://rustup.rs); running it does not.
 
 ```bash
 npm run build:bin                              # dist/lurkx (for this Mac's CPU)
@@ -261,18 +261,19 @@ Project layout:
 | `src/cli/help.ts`, `welcome.ts` | Help and intro pages |
 | `src/cli/demo.ts` | Development mode: synthetic timeline and fake browser |
 | `src/cli/bridge.ts`, `extension/` | Extension mode |
+| `rust/` | Rust port of the CLI (#27). The released executable is built from here |
 | `scripts/build-bin.sh` | Builds the single executable |
 | `install.sh` | Installs the executable and the launcher app |
 | `src/cli/update.ts` | `lurkx update` |
 | `.github/workflows/release.yml` | Builds and publishes a release when a version tag is pushed |
 
-The single executable is built with `deno compile`, which packs the Deno runtime, `src` and `playwright-core` into one file (about 83MB on arm64). No browser is bundled. Node.js SEA was not used because `playwright-core` reads files from its own package folder at runtime, which breaks when it is bundled into a single script; Deno keeps `node_modules` in a virtual file system inside the executable.
+The single executable is built from the Rust port in `rust/` (about 2MB). It talks to Chrome through the DevTools Protocol over a pipe instead of Playwright, using the same Chrome switches Playwright used. No browser is bundled. The compiler version is pinned in `rust/rust-toolchain.toml`. In `rust/`, run `cargo test`, `cargo run -- --demo`, and `cargo run --example browser-check` (drives a real Chrome against a local fake x.com, never the real one).
 
 ### Releasing
 
-1. Set the new version in `package.json` (`npm version 1.2.3 --no-git-tag-version`) and in `src/cli/version.ts`. A test checks that they match.
+1. Set the new version in `rust/Cargo.toml`, `package.json` (`npm version 1.2.3 --no-git-tag-version`) and `src/cli/version.ts`. A test checks that the last two match.
 2. Commit, then push a tag: `git tag v1.2.3 && git push origin v1.2.3`.
-3. [`.github/workflows/release.yml`](.github/workflows/release.yml) checks that the tag matches `package.json`, runs the tests, builds both executables with their `.sha256` files, and publishes the GitHub Release. `install.sh` and `lurkx update` download from there.
+3. [`.github/workflows/release.yml`](.github/workflows/release.yml) checks that the tag matches `rust/Cargo.toml` and `package.json`, runs the tests, builds both executables with their `.sha256` files, and publishes the GitHub Release. `install.sh` and `lurkx update` download from there.
 
 ## Contributing
 

@@ -14,6 +14,14 @@ pub struct Feed {
     seen: HashSet<String>,
 }
 
+/// --dump: 원본 응답 저장. 타임라인·계정 정보가 들어 있다. 커밋 금지(.gitignore 처리됨)
+pub fn dump(captured_at: i64, operation: &str, body: &Value) {
+    let _ = std::fs::create_dir_all(".dump").and_then(|()| {
+        let text = serde_json::to_string_pretty(body).unwrap_or_default();
+        std::fs::write(format!(".dump/{captured_at}-{operation}.json"), text)
+    });
+}
+
 impl Feed {
     pub fn new(style: bool, oneline: bool, width: usize) -> Self {
         Feed { style, oneline, width, seen: HashSet::new() }

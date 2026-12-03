@@ -2,12 +2,13 @@
 //!   lurkx               최소화된 Chrome 으로 타임라인 보기 (기본, 터미널 화면)
 //!   lurkx login         로그인 창 띄우기 (계정을 바꿀 때. 처음 실행하면 로그인이 안 되어 있을 때 자동으로 뜬다)
 //!   lurkx --show        브라우저 창을 최소화하지 않고 보기 (디버깅)
+//!   lurkx --bridge      확장 모드: 평소 쓰는 Chrome 의 x.com 탭에서 받기 (스트림 출력)
+//!   lurkx update        설치한 실행 파일을 GitHub Releases 의 최신 버전으로 바꾸기
 //!   lurkx --demo        개발 모드: Chrome·x.com 없이 합성 데이터로 띄우기
 //!   lurkx --version     버전
 //!   --oneline           스트림 출력에서 트윗 하나를 한 줄로 (원문 줄바꿈은 ⏎)
 //!   --dump              받은 원본 응답을 .dump/ 에 저장 (파서 디버깅용, 커밋 금지)
 //! 출력이 터미널이면 화면을 직접 그리고(app.rs), 파이프로 보내면 로그 줄로 흘려 쓴다(feed.rs).
-//! update·--bridge 는 아직 TS 버전에만 있다 (#27 4단계).
 use std::io::{IsTerminal, Read, Write};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -50,12 +51,12 @@ async fn main() -> ExitCode {
         println!("lurkx {VERSION}");
         return ExitCode::SUCCESS;
     }
-    if raw.first().is_some_and(|c| c == "update") || has("--bridge") {
-        eprintln!("lurkx: update and --bridge are not ported to Rust yet (#27) — use the TypeScript version");
-        return ExitCode::FAILURE;
-    }
     let args = Args { demo: has("--demo"), dump: has("--dump"), oneline: has("--oneline"), show: has("--show") };
-    let result = run(&args, raw.first().is_some_and(|c| c == "login")).await;
+    let result = match raw.first().map(String::as_str) {
+        Some("update") => run_update().await,
+        _ if has("--bridge") => run_bridge(&args).await,
+        command => run(&args, command == Some("login")).await,
+    };
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -79,6 +80,49 @@ async fn run(args: &Args, login: bool) -> Result<(), String> {
         run_tui(args).await
     } else {
         run_stream(args).await
+    }
+}
+
+async fn run_update() -> Result<(), String> {
+    let options = lurkx::update::UpdateOptions::from_env()?;
+    lurkx::update::update(&options, |line| println!("{line}")).await.map(drop)
+}
+
+/// 확장 모드: 확장 프로그램이 보내는 응답을 로그 줄로 흘려 쓴다. Ctrl+C 로 끝낸다
+async fn run_bridge(args: &Args) -> Result<(), String> {
+    migrate_data_dir()?;
+    let style = std::io::stdout().is_terminal();
+    let mut feed = Feed::new(style, args.oneline, 100);
+    let (tx, mut rx) = unbounded_channel();
+    let listener = lurkx::bridge::bind().await?;
+    let mut server = tokio::spawn(lurkx::bridge::serve(listener, tx));
+    let mut interrupt = signal(SignalKind::interrupt()).map_err(|e| e.to_string())?;
+    let (host, port) = (lurkx::bridge::BRIDGE_HOST, lurkx::bridge::BRIDGE_PORT);
+    println!("{}", feed.system(&format!("listening on {host}:{port}"), "INFO "));
+    loop {
+        tokio::select! {
+            Some(received) = rx.recv() => {
+                // 터미널 크기를 바꿀 수 있으니 출력할 때마다 폭을 다시 읽는다
+                feed.width = terminal::size().map_or(100, |(w, _)| w as usize);
+                let lines = match received {
+                    Ok(capture) => {
+                        if args.dump {
+                            lurkx::feed::dump(capture.captured_at, &capture.operation, &capture.body);
+                        }
+                        feed.ingest(&capture.body)
+                    }
+                    Err(message) => vec![feed.system(&message, "WARN ")],
+                };
+                let mut out = std::io::stdout().lock();
+                if lines.iter().try_for_each(|l| writeln!(out, "{l}")).is_err() {
+                    return Ok(());
+                }
+            }
+            result = &mut server => {
+                return result.map_err(|e| e.to_string())?;
+            }
+            _ = interrupt.recv() => return Ok(()),
+        }
     }
 }
 
@@ -127,7 +171,18 @@ async fn run_stream(args: &Args) -> Result<(), String> {
                     connected = true;
                     print(&[feed.system("connected", "INFO ")])
                 }
-                Some(Event::Home { body, .. } | Event::Profile { body, .. }) => print(&feed.ingest(&body)),
+                Some(Event::Home { tab, body }) => {
+                    if args.dump {
+                        lurkx::feed::dump(lurkx::render::now_ms(), tab.operation(), &body);
+                    }
+                    print(&feed.ingest(&body))
+                }
+                Some(Event::Profile { body, .. }) => {
+                    if args.dump {
+                        lurkx::feed::dump(lurkx::render::now_ms(), "UserTweets", &body);
+                    }
+                    print(&feed.ingest(&body))
+                }
                 Some(Event::System { message, level }) => print(&[feed.system(&message, level)]),
                 Some(Event::Notice(Some(lines))) => print(&lines.iter().map(|l| feed.system(l, "INFO ")).collect::<Vec<_>>()),
                 Some(Event::Notice(None) | Event::Done(_)) => true,

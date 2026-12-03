@@ -1,0 +1,6 @@
+# 릴리스 빌드가 로컬에서 확인한 컴파일러로 나오게 고정한다 (cargo 가 없으면 받아서 쓴다)
+[toolchain]
+channel = "1.93.0"
+components = ["clippy", "rustfmt"]
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
+profile = "minimal"

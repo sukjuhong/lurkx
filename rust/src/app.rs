@@ -373,13 +373,9 @@ impl App {
 
     /// --dump: 원본 응답 저장. 타임라인·계정 정보가 들어 있다. 커밋 금지(.gitignore 처리됨)
     fn dump(&self, operation: &str, body: &Value) {
-        if !self.options.dump {
-            return;
+        if self.options.dump {
+            crate::feed::dump(now_ms(), operation, body);
         }
-        let _ = std::fs::create_dir_all(".dump").and_then(|()| {
-            let text = serde_json::to_string_pretty(body).unwrap_or_default();
-            std::fs::write(format!(".dump/{}-{operation}.json", now_ms()), text)
-        });
     }
 
     /// 목록이 비어 있을 때 보여줄 안내를 바꾼다 (None 이면 지움)
