@@ -24,3 +24,6 @@ unicode-width = "0.2.3"
 strip = true
 lto = true
 codegen-units = 1
+
+[dev-dependencies]
+vt100 = "0.18"
