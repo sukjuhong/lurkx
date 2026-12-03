@@ -33,7 +33,7 @@ lurkx opens x.com in a minimized Google Chrome, reads the responses the page rec
 - macOS (Apple Silicon or Intel)
 - [Google Chrome](https://www.google.com/chrome/) installed in `/Applications`
 - An X account
-- To run from source: Node.js 23.6 or later
+- To build from source: [Rust](https://rustup.rs)
 
 Windows and Linux are not supported yet. See [#20](https://github.com/sukjuhong/lurkx/issues/20) for what a Windows version would need.
 
@@ -49,7 +49,7 @@ curl -fsSL https://raw.githubusercontent.com/sukjuhong/lurkx/main/install.sh | s
 
 It does two things, and nothing else:
 
-1. Downloads the executable for your Mac (Apple Silicon or Intel), checks its SHA-256, and puts it in `~/.local/bin/lurkx`. Node.js is not needed.
+1. Downloads the executable for your Mac (Apple Silicon or Intel), checks its SHA-256, and puts it in `~/.local/bin/lurkx`.
 2. Creates `~/Applications/lurkx.app`. Double-click it in Finder or Launchpad and lurkx opens in a Terminal window. The app is only a launcher for `~/.local/bin/lurkx`, so it always runs the installed version.
 
 Why a script instead of a downloadable app: macOS blocks apps downloaded from the internet unless they are signed and notarized by Apple. Files downloaded with `curl` and apps created on your own Mac are not affected, so nothing has to be allowed in System Settings.
@@ -82,49 +82,47 @@ Downloads the latest release from [GitHub Releases](https://github.com/sukjuhong
 
 ```bash
 git clone https://github.com/sukjuhong/lurkx.git
-cd lurkx
-npm install
-npm run tl
+cd lurkx/rust
+cargo run --release
 ```
 
-To get the double-clickable app from source, build the executable and install it. Building needs [Deno](https://deno.com) (`brew install deno`); running it does not.
+To get the double-clickable app from source, build the executable and install it. Building needs [Rust](https://rustup.rs); running it does not.
 
 ```bash
-npm run build:bin                              # dist/lurkx (for this Mac's CPU)
-TARGET=x86_64-apple-darwin npm run build:bin   # dist/lurkx-x86_64-apple-darwin (Intel Mac)
-LURKX_BINARY=dist/lurkx sh install.sh          # install it with the app
+sh scripts/build-bin.sh                              # dist/lurkx (for this Mac's CPU)
+TARGET=x86_64-apple-darwin sh scripts/build-bin.sh   # dist/lurkx-x86_64-apple-darwin (Intel Mac)
+LURKX_BINARY=dist/lurkx sh install.sh                # install it with the app
 ```
 
 ## Quick start
 
-1. Double-click **lurkx** in Launchpad (or run `lurkx`, or `npm run tl` from source).
+1. Double-click **lurkx** in Launchpad (or run `lurkx`, or `cargo run --release` in `rust/` from source).
 2. Read the one-time intro page and press `Enter`.
 3. If you are not logged in, a Chrome window opens. Log in to x.com, and once the home timeline shows, **quit Chrome with Cmd+Q** (closing the window is not enough).
 4. The feed starts right away. Press `?` on any screen for help.
 
-Your login stays in a dedicated Chrome profile, separate from your everyday Chrome. To switch accounts, run `npm run tl -- login`.
+Your login stays in a dedicated Chrome profile, separate from your everyday Chrome. To switch accounts, run `lurkx login`.
 
 ## Usage
 
 ```
-lurkx              watch the timeline (npm run tl)
+lurkx              watch the timeline
 lurkx login        open the login window only, e.g. to switch accounts
 lurkx --show       keep the Chrome window open instead of minimized (debugging)
-lurkx --bridge     extension mode: read from the x.com tab in your everyday Chrome
 lurkx --dump       save raw responses to .dump/ (for fixing the parser)
-lurkx --demo       try it with made-up tweets, without Chrome or x.com (npm run dev)
+lurkx --demo       try it with made-up tweets, without Chrome or x.com
 lurkx --oneline    when piped, put each tweet on one line
 lurkx --version    print the version
 lurkx update       update the installed executable to the latest release
 ```
 
-From source, pass options after `--`, for example `npm run tl -- --show`.
+From source, pass options after `--` in `rust/`, for example `cargo run -- --show`.
 
-When the output is piped (`npm run tl | tee feed.log`), lurkx does not draw a screen and streams log lines instead.
+When the output is piped (`lurkx | tee feed.log`), lurkx does not draw a screen and streams log lines instead.
 
 ## Keys
 
-Press `?` anywhere for the full list, shown as a man page. The key list lives in [`src/cli/help.ts`](src/cli/help.ts).
+Press `?` anywhere for the full list, shown as a man page. The key list lives in [`rust/src/help.rs`](rust/src/help.rs).
 
 ### List
 
@@ -204,34 +202,22 @@ If `~/.local/share/tl/` from the old name exists, lurkx moves it to `~/.local/sh
 lurkx never calls the X API and never imitates a browser. **It only reads the responses that a real Chrome page received on its own.**
 
 ```
-[default]   minimized Chrome started by lurkx ──(the page sends its own requests)──▶ watch responses ──▶ parse → log lines
-[extension] the x.com tab in your everyday Chrome ──▶ extension copies responses ──POST 127.0.0.1:7878──▶ parse → log lines
+minimized Chrome started by lurkx ──(the page sends its own requests)──▶ watch responses ──▶ parse → log lines
 ```
 
 Design choices:
 
 - **No headless mode.** x.com blocks `HeadlessChrome` from the first page. lurkx starts a normal Chrome and minimizes the window instead of faking the user agent.
 - **No forged requests.** Loading more, refreshing and opening details are done by scrolling, clicking and navigating the page, the way a person would.
-- **Login uses plain Chrome.** Google account login rejects automated browsers, so `login` starts Chrome without Playwright on the same dedicated profile. For the same reason Playwright's `--use-mock-keychain` flag is removed, so both launch modes read cookies through the same macOS keychain.
+- **Talks to Chrome over a pipe.** lurkx drives Chrome through the DevTools Protocol on `--remote-debugging-pipe`, not a debugging port, so other programs on your Mac cannot take over the logged-in browser. It uses the switches Playwright passes to Chrome, minus `--no-sandbox` (Chrome's sandbox stays on).
+- **Login uses plain Chrome.** Google account login rejects automated browsers, so `login` starts Chrome without any DevTools connection on the same dedicated profile. For the same reason the `--use-mock-keychain` flag that automation tools usually add is left out, so both launch modes read cookies through the same macOS keychain.
 - **Only the screen is disguised.** Your connection to x.com is still visible on the network.
 
 While running you will see an extra Chrome icon in the Dock, and the window shows briefly at startup before it is minimized.
 
-### Extension mode
-
-Instead of a separate Chrome, read from the x.com tab you already have open. This mode only streams log lines; keys and the detail view are available in default mode.
-
-```bash
-npm run build:ext          # builds extension/dist
-npm run tl -- --bridge     # starts the bridge on 127.0.0.1:7878
-```
-
-1. In Chrome, open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and select the `extension/` folder.
-2. Open (or reload) an x.com tab and scroll the home timeline.
-
 ## Troubleshooting
 
-**Tweets are missing or look wrong.** The x.com response format is not a public spec and changes from time to time. Run with `--dump` to save raw responses to `.dump/` and compare them with [`src/cli/parse.ts`](src/cli/parse.ts). `.dump/` contains your timeline and account information, so **never commit or share it** (it is in `.gitignore`).
+**Tweets are missing or look wrong.** The x.com response format is not a public spec and changes from time to time. Run with `--dump` to save raw responses to `.dump/` and compare them with [`rust/src/parse.rs`](rust/src/parse.rs). `cargo run --example parse < .dump/<file>.json` prints what the parser makes of a response. `.dump/` contains your timeline and account information, so **never commit or share it** (it is in `.gitignore`).
 
 **The login window keeps coming back.** Make sure you quit Chrome with Cmd+Q after the home timeline shows. Closing the window leaves Chrome running.
 
@@ -239,40 +225,45 @@ npm run tl -- --bridge     # starts the bridge on 127.0.0.1:7878
 
 ## Development
 
+The CLI is a Rust crate in [`rust/`](rust/). Run these in that folder:
+
 ```bash
-npm run dev          # run the TUI with made-up tweets: no Chrome, no x.com, no login
-npm test             # parser, rendering, key and list tests (synthetic fixtures)
-npm run typecheck
+cargo run -- --demo                 # run the TUI with made-up tweets: no Chrome, no x.com, no login
+cargo test                          # parser, screen and key tests, and the TUI in a virtual terminal
+cargo clippy --all-targets -- -D warnings
+cargo fmt
+cargo run --example browser-check   # drive a real Chrome against a local fake x.com (never the real one)
 ```
 
-`npm run dev` (`--demo`) replaces the browser with a fake one that answers with synthetic responses shaped like x.com's, so the real parser and screens run unchanged. Loading more, refreshing, switching tabs, detail with replies and `@id` all work, with a short delay like real requests. It never touches your login profile or the intro record. The made-up users and tweets live in [`src/cli/demo.ts`](src/cli/demo.ts); `@` works for the people listed there.
+`--demo` replaces the browser with a fake one that answers with synthetic responses shaped like x.com's, so the real parser and screens run unchanged. Loading more, refreshing, switching tabs, detail with replies and `@id` all work, with a short delay like real requests. It never touches your login profile or the intro record. The made-up users and tweets live in [`rust/src/demo.rs`](rust/src/demo.rs); `@` works for the people listed there.
 
-`.ts` files run directly with Node.js type stripping, so there is no build step during development. Only the extension needs `npm run build:ext`.
+`tests/tui.rs` starts the real executable with `--demo` in a pseudo-terminal, presses keys and clicks like a person, and checks the screen through a virtual terminal. `examples/browser-check.rs` serves a tiny imitation of x.com on 127.0.0.1 and checks connecting, scrolling, tab clicks, detail, profiles, refresh and shutdown against a real Chrome with a temporary profile.
 
 Project layout:
 
 | Path | What |
 |---|---|
-| `src/cli/main.ts` | Entry point and command-line options |
-| `src/cli/browser.ts` | Default mode: starts and drives the minimized Chrome through Playwright |
-| `src/cli/tui.ts` | Terminal screens: list, detail, photos, help, boss key |
-| `src/cli/parse.ts` | Turns x.com responses into tweets |
-| `src/cli/render.ts`, `width.ts` | Log-line rendering and display-width wrapping |
-| `src/cli/help.ts`, `welcome.ts` | Help and intro pages |
-| `src/cli/demo.ts` | Development mode: synthetic timeline and fake browser |
-| `src/cli/bridge.ts`, `extension/` | Extension mode |
-| `scripts/build-bin.sh` | Builds the single executable |
+| `rust/src/main.rs` | Entry point and command-line options; connects the screen to the terminal |
+| `rust/src/app.rs` | Screens and keys: list, detail, photos, help, boss key, request queue (one at a time, 1.5 s apart) |
+| `rust/src/browser.rs`, `cdp.rs` | Default mode: starts and drives the minimized Chrome through the DevTools Protocol |
+| `rust/src/watcher.rs` | The contract between the screen and x.com (browser or demo) |
+| `rust/src/parse.rs`, `tweet.rs` | Turns x.com responses into tweets |
+| `rust/src/render.rs`, `width.rs` | Log-line rendering and display-width wrapping |
+| `rust/src/help.rs`, `welcome.rs`, `boss.rs` | Help, intro and boss pages |
+| `rust/src/image.rs` | Drawing photos in the terminal |
+| `rust/src/demo.rs` | Development mode: synthetic timeline and fake browser |
+| `rust/src/update.rs` | `lurkx update` |
+| `scripts/build-bin.sh` | Builds the single executable (`rust/rust-toolchain.toml` pins the compiler) |
 | `install.sh` | Installs the executable and the launcher app |
-| `src/cli/update.ts` | `lurkx update` |
 | `.github/workflows/release.yml` | Builds and publishes a release when a version tag is pushed |
 
-The single executable is built with `deno compile`, which packs the Deno runtime, `src` and `playwright-core` into one file (about 83MB on arm64). No browser is bundled. Node.js SEA was not used because `playwright-core` reads files from its own package folder at runtime, which breaks when it is bundled into a single script; Deno keeps `node_modules` in a virtual file system inside the executable.
+The single executable is about 2MB. No browser is bundled; lurkx uses the Google Chrome you have installed.
 
 ### Releasing
 
-1. Set the new version in `package.json` (`npm version 1.2.3 --no-git-tag-version`) and in `src/cli/version.ts`. A test checks that they match.
+1. Set the new version in `rust/Cargo.toml` and run `cargo build` in `rust/` so `Cargo.lock` follows.
 2. Commit, then push a tag: `git tag v1.2.3 && git push origin v1.2.3`.
-3. [`.github/workflows/release.yml`](.github/workflows/release.yml) checks that the tag matches `package.json`, runs the tests, builds both executables with their `.sha256` files, and publishes the GitHub Release. `install.sh` and `lurkx update` download from there.
+3. [`.github/workflows/release.yml`](.github/workflows/release.yml) checks that the tag matches `rust/Cargo.toml`, runs the tests, builds both executables with their `.sha256` files, and publishes the GitHub Release. `install.sh` and `lurkx update` download from there.
 
 ## Contributing
 
@@ -284,7 +275,7 @@ Bug reports and ideas are welcome in [Issues](https://github.com/sukjuhong/lurkx
 - **Stay unremarkable.** Monochrome only (dim, bold, reverse). No colors, notifications or sounds.
 - **Never attach `.dump/` files** to issues or pull requests. They contain real timelines and account information.
 
-Most screen work can be done with `npm run dev`, without logging in. Before opening a pull request, run `npm run typecheck && npm test`.
+Most screen work can be done with `cargo run -- --demo`, without logging in. Before opening a pull request, run `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test` in `rust/`.
 
 ## License
 

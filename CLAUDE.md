@@ -32,14 +32,17 @@
 
 - **읽기 전용.** 좋아요·팔로우·작성 같은 쓰기 동작은 하지 않는다.
 - x.com 요청은 페이지가 스스로 보내게 한다(스크롤·클릭·페이지 이동). 요청을 직접 만들거나 위조하지 않고, 탐지 우회(헤드리스 UA 위조, stealth 처리)는 하지 않는다.
-- 요청이 나가는 동작은 하나씩, 최소 1.5초 간격 (`tui.ts` 의 `enqueue`).
+- 요청이 나가는 동작은 하나씩, 최소 1.5초 간격 (`rust/src/app.rs` 의 `enqueue`).
 - 화면은 무채색(흐리게·굵게·반전만). 눈에 띄는 색·알림·소리를 쓰지 않는다.
 - `.dump/`(실제 타임라인·계정 정보)는 커밋하거나 이슈에 올리지 않는다.
 
 ## 검증
 
+CLI 는 `rust/` 의 Rust 크레이트다. 그 폴더에서:
+
 ```bash
-npm run typecheck && npm test
+cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 ```
 
-화면 동작은 x.com 없이 받아 둔 덤프와 가짜 Watcher 로 TUI 를 띄워 확인할 수 있다 (pty 에서 키를 보내고 화면을 캡처). 이 하네스는 레포 밖 개인 스크립트 폴더에 있다.
+- `cargo test` 에는 실제 실행 파일을 pty 에서 `--demo` 로 띄워 키·클릭을 넣고 화면을 확인하는 테스트(`tests/tui.rs`)가 들어 있다
+- 브라우저 연결은 `cargo run --example browser-check` 로 x.com 흉내 로컬 서버 + 실제 Chrome(임시 프로필)에서 확인한다. 실제 x.com 에는 닿지 않는다
