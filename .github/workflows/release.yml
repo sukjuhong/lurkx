@@ -15,9 +15,9 @@ jobs:
     # 버전을 고정하면 이미지가 없어질 때 멈춘다 (macos-14 가 그랬다)
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
 
