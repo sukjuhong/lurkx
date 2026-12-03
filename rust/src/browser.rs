@@ -5,7 +5,7 @@
 //! headless 를 쓰지 않는 이유: x.com 은 HeadlessChrome 을 첫 페이지부터 차단한다.
 //! UA 위조로 우회하지 않고, 일반 Chrome 을 띄운 뒤 창만 최소화한다.
 //!
-//! TS 버전은 Playwright 를 썼다. 같은 모습이 되도록 Playwright 가 Chrome 에 넘기던 인자와 페이지 설정을 그대로 쓴다.
+//! 예전 TypeScript 버전은 Playwright 를 썼다. 같은 모습이 되도록 Playwright 가 Chrome 에 넘기던 인자와 페이지 설정을 그대로 쓴다.
 //! 다만 --no-sandbox 는 넣지 않는다: 로그인한 계정으로 x.com 을 여는 브라우저라 샌드박스를 끌 이유가 없다.
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -41,7 +41,7 @@ const HOME_OPERATIONS: [&str; 2] = ["HomeTimeline", "HomeLatestTimeline"];
 const PROFILE_OPERATIONS: [&str; 2] = ["UserTweets", "UserTweetsAndReplies"];
 
 /// Playwright 1.65 가 Chrome 에 넘기는 인자 (chromiumSwitches). --use-mock-keychain 은 뺀다:
-/// login() 에서 일반 Chrome 이 실제 키체인으로 암호화해 저장한 쿠키를 읽기 위해 (TS 버전과 같음)
+/// login() 에서 일반 Chrome 이 실제 키체인으로 암호화해 저장한 쿠키를 읽기 위해
 const CHROME_SWITCHES: &[&str] = &[
     "--disable-field-trial-config",
     "--disable-background-networking",

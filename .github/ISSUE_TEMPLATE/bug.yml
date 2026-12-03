@@ -18,7 +18,7 @@ body:
     attributes:
       label: 재현 방법
       placeholder: |
-        1. npm run tl
+        1. lurkx
         2. j 로 ... 선택 후 Enter
         3. ...
   - type: input

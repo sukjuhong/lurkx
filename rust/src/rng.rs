@@ -1,4 +1,4 @@
-//! 시드가 같으면 늘 같은 순서로 나오는 난수 (mulberry32). TS 버전(demo.ts 의 seededRng)과 같은 값을 낸다.
+//! 시드가 같으면 늘 같은 순서로 나오는 난수 (mulberry32).
 //! 데모 데이터와 보스 화면의 가짜 로그에만 쓴다 (보안용 아님).
 pub struct Rng(u32);
 
@@ -38,7 +38,7 @@ mod tests {
 
     #[test]
     fn same_as_typescript_mulberry32() {
-        // node -e 'seededRng(1)' 로 뽑은 처음 세 값
+        // 예전 TS 버전의 seededRng(1) 로 뽑은 처음 세 값 (mulberry32 기준값)
         let mut r = Rng::new(1);
         let got: Vec<f64> = (0..3).map(|_| r.float()).collect();
         assert_eq!(got, [0.6270739405881613, 0.002735721180215478, 0.5274470399599522]);

@@ -2,7 +2,6 @@
 //!   lurkx               최소화된 Chrome 으로 타임라인 보기 (기본, 터미널 화면)
 //!   lurkx login         로그인 창 띄우기 (계정을 바꿀 때. 처음 실행하면 로그인이 안 되어 있을 때 자동으로 뜬다)
 //!   lurkx --show        브라우저 창을 최소화하지 않고 보기 (디버깅)
-//!   lurkx --bridge      확장 모드: 평소 쓰는 Chrome 의 x.com 탭에서 받기 (스트림 출력)
 //!   lurkx update        설치한 실행 파일을 GitHub Releases 의 최신 버전으로 바꾸기
 //!   lurkx --demo        개발 모드: Chrome·x.com 없이 합성 데이터로 띄우기
 //!   lurkx --version     버전
@@ -47,6 +46,11 @@ struct Args {
 async fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let has = |flag: &str| raw.iter().any(|a| a == flag);
+    // 모르는 인자는 무시하지 않고 멈춘다: 없어진 옵션(예: --bridge)을 쓰면 뜻하지 않게 Chrome 이 뜨지 않게
+    if let Some(unknown) = unknown_argument(&raw) {
+        eprintln!("lurkx: unknown option: {unknown} (see README for options)");
+        return ExitCode::from(2);
+    }
     if has("--version") || has("-v") {
         println!("lurkx {VERSION}");
         return ExitCode::SUCCESS;
@@ -54,7 +58,6 @@ async fn main() -> ExitCode {
     let args = Args { demo: has("--demo"), dump: has("--dump"), oneline: has("--oneline"), show: has("--show") };
     let result = match raw.first().map(String::as_str) {
         Some("update") => run_update().await,
-        _ if has("--bridge") => run_bridge(&args).await,
         command => run(&args, command == Some("login")).await,
     };
     match result {
@@ -64,6 +67,17 @@ async fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+const COMMANDS: [&str; 2] = ["login", "update"];
+const OPTIONS: [&str; 6] = ["--version", "-v", "--demo", "--dump", "--oneline", "--show"];
+
+/// 명령(맨 앞의 login·update)과 옵션이 아닌 첫 인자
+fn unknown_argument(raw: &[String]) -> Option<&str> {
+    raw.iter()
+        .enumerate()
+        .find(|(i, a)| !(OPTIONS.contains(&a.as_str()) || (*i == 0 && COMMANDS.contains(&a.as_str()))))
+        .map(|(_, a)| a.as_str())
 }
 
 async fn run(args: &Args, login: bool) -> Result<(), String> {
@@ -86,44 +100,6 @@ async fn run(args: &Args, login: bool) -> Result<(), String> {
 async fn run_update() -> Result<(), String> {
     let options = lurkx::update::UpdateOptions::from_env()?;
     lurkx::update::update(&options, |line| println!("{line}")).await.map(drop)
-}
-
-/// 확장 모드: 확장 프로그램이 보내는 응답을 로그 줄로 흘려 쓴다. Ctrl+C 로 끝낸다
-async fn run_bridge(args: &Args) -> Result<(), String> {
-    migrate_data_dir()?;
-    let style = std::io::stdout().is_terminal();
-    let mut feed = Feed::new(style, args.oneline, 100);
-    let (tx, mut rx) = unbounded_channel();
-    let listener = lurkx::bridge::bind().await?;
-    let mut server = tokio::spawn(lurkx::bridge::serve(listener, tx));
-    let mut interrupt = signal(SignalKind::interrupt()).map_err(|e| e.to_string())?;
-    let (host, port) = (lurkx::bridge::BRIDGE_HOST, lurkx::bridge::BRIDGE_PORT);
-    println!("{}", feed.system(&format!("listening on {host}:{port}"), "INFO "));
-    loop {
-        tokio::select! {
-            Some(received) = rx.recv() => {
-                // 터미널 크기를 바꿀 수 있으니 출력할 때마다 폭을 다시 읽는다
-                feed.width = terminal::size().map_or(100, |(w, _)| w as usize);
-                let lines = match received {
-                    Ok(capture) => {
-                        if args.dump {
-                            lurkx::feed::dump(capture.captured_at, &capture.operation, &capture.body);
-                        }
-                        feed.ingest(&capture.body)
-                    }
-                    Err(message) => vec![feed.system(&message, "WARN ")],
-                };
-                let mut out = std::io::stdout().lock();
-                if lines.iter().try_for_each(|l| writeln!(out, "{l}")).is_err() {
-                    return Ok(());
-                }
-            }
-            result = &mut server => {
-                return result.map_err(|e| e.to_string())?;
-            }
-            _ = interrupt.recv() => return Ok(()),
-        }
-    }
 }
 
 /// x.com 쪽(최소화된 Chrome, 또는 데모)을 띄운다
@@ -393,4 +369,26 @@ async fn run_tui(args: &Args) -> Result<(), String> {
     drop(app);
     finish(backend, connected).await;
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unknown_argument;
+
+    fn args(s: &str) -> Vec<String> {
+        s.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn rejects_unknown_and_removed_options() {
+        assert_eq!(unknown_argument(&args("")), None);
+        assert_eq!(unknown_argument(&args("--demo --oneline --dump")), None);
+        assert_eq!(unknown_argument(&args("login --show")), None);
+        assert_eq!(unknown_argument(&args("update")), None);
+        // 없어진 확장 모드 (#30)
+        assert_eq!(unknown_argument(&args("--bridge")), Some("--bridge"));
+        // 명령은 맨 앞에만
+        assert_eq!(unknown_argument(&args("--show login")), Some("login"));
+        assert_eq!(unknown_argument(&args("logn")), Some("logn"));
+    }
 }

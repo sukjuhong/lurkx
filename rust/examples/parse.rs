@@ -1,4 +1,4 @@
-//! 응답 JSON(stdin) → 파싱한 트윗 JSON(stdout). TS 버전과 결과를 비교할 때 쓴다.
+//! 응답 JSON(stdin) → 파싱한 트윗 JSON(stdout). 파서를 고칠 때 --dump 로 받은 응답을 넣어 본다.
 //!   cargo run -q --example parse < body.json
 //!   cargo run -q --example parse -- --focal <id> < detail.json
 use std::io::Read;

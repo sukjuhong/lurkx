@@ -1,7 +1,7 @@
 //! 개발 모드(--demo): Chrome·x.com 없이 합성 데이터로 화면을 띄운다.
 //! x.com 응답과 같은 모양의 JSON 을 만들어 넘기므로 파서·화면이 그대로 동작한다.
 //! 실제 덤프(.dump/)는 쓰지 않는다. 사람·글은 모두 지어낸 것이다.
-//! 난수를 쓰는 순서까지 TS 버전(demo.ts)과 같아서, 시드가 같으면 같은 응답이 나온다 (tests/golden.rs 로 확인).
+//! 시드가 같으면 같은 응답이 나온다.
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -94,7 +94,6 @@ struct RawOptions {
 }
 
 fn raw_tweet(id: &str, (screen_name, name): User, text: &str, rng: &mut Rng, o: RawOptions) -> Value {
-    // TS 의 객체 리터럴과 같은 순서로 난수를 쓴다
     let replies = rng.int(0, 30);
     let views = rng.int(50, 90_000);
     let mut legacy = Map::new();

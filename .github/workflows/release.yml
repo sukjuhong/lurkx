@@ -18,22 +18,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-
-      - name: Tag matches Cargo.toml and package.json versions
+      - name: Tag matches Cargo.toml version
         run: |
-          cargo_version=$(sed -n 's/^version = "\(.*\)"/\1/p' rust/Cargo.toml | head -1)
-          npm_version=$(node -p "require('./package.json').version")
-          [ "v$cargo_version" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME != Cargo.toml v$cargo_version"; exit 1; }
-          [ "v$npm_version" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME != package.json v$npm_version"; exit 1; }
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' rust/Cargo.toml | head -1)
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME != Cargo.toml v$version"; exit 1; }
 
       - name: Test
         run: |
-          npm ci
-          npm run typecheck
-          npm test
           cd rust
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
@@ -41,8 +32,8 @@ jobs:
 
       - name: Build
         run: |
-          TARGET=aarch64-apple-darwin npm run build:bin
-          TARGET=x86_64-apple-darwin npm run build:bin
+          TARGET=aarch64-apple-darwin sh scripts/build-bin.sh
+          TARGET=x86_64-apple-darwin sh scripts/build-bin.sh
           cd dist
           for f in lurkx-aarch64-apple-darwin lurkx-x86_64-apple-darwin; do
             shasum -a 256 "$f" > "$f.sha256"

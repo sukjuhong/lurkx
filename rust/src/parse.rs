@@ -284,7 +284,7 @@ fn time_of(id: &str, created_at: Option<&str>) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    //! parse.test.ts 와 같은 합성 fixture: 실제 x.com 응답의 모양만 흉내 낸 것
+    //! 합성 fixture: 실제 x.com 응답의 모양만 흉내 낸 것
     use super::*;
     use serde_json::{Value, json};
 
