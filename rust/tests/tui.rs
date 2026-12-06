@@ -189,7 +189,8 @@ fn list_detail_and_back() {
     t.send("\r");
     t.wait_for("event.id");
     t.wait_until("replies loaded", |t| t.screen().contains("replies:"));
-    assert!(t.status().contains("q:back"), "{}", t.status());
+    // 화면은 여러 번에 나눠 그려질 수 있어 상태 표시줄도 기다린다
+    t.wait_until("detail status", |t| t.status().contains("q:back"));
     t.send("q");
     t.wait_until("back to list", |t| t.status().contains("feed-worker.log"));
 }
@@ -203,7 +204,7 @@ fn mouse_click_opens_detail_and_back_button_returns() {
     t.click(5, row);
     t.wait_until("selected", |t| t.parser.screen().cell(row, 5).is_some_and(|c| c.inverse()));
     t.click(5, row);
-    t.wait_for("event.id");
+    t.wait_for("‹ back");
     let (col, back) = t.find("‹ back").expect("back button");
     t.click(col + 1, back);
     t.wait_until("back to list", |t| t.status().contains("feed-worker.log"));
@@ -229,8 +230,9 @@ fn korean_search_jumps_and_underlines() {
     t.wait_until("search result", |t| t.status().contains("/ㅋㅋ "));
     assert!(!t.status().contains("pattern not found"), "{}", t.status());
     // 찾은 글자에 밑줄
-    let (col, row) = t.find_in_list("ㅋㅋ").expect("match on screen");
-    assert!(t.parser.screen().cell(row, col).is_some_and(|c| c.underline()), "no underline at {col},{row}");
+    t.wait_until("underlined match", |t| {
+        t.find_in_list("ㅋㅋ").is_some_and(|(col, row)| t.parser.screen().cell(row, col).is_some_and(|c| c.underline()))
+    });
 }
 
 #[test]
